@@ -39,8 +39,8 @@ export default async function SuwonWorshipPage() {
   }
   const seed = [verifiedSuwonReplay, previousSuwonReplay].find((item) => item.date && isRecentReplay(item.date, today)) ?? null;
   // Manually verified current-day broadcast; automatic live detection still takes priority.
-  const verifiedTodayReplay = today === "2026-12-05"
-    ? { videoId: "tCXyEa0XYKI", date: "2026-12-05", live: false }
+  const verifiedTodayReplay = today === "2026-12-07"
+    ? { videoId: "3h-iy5pQ1d4", date: "2026-12-07", live: false }
     : null;
   const worship = chooseSuwonWorship([liveOrReplay, verifiedTodayReplay, seed], now);
   if (worship) return (
