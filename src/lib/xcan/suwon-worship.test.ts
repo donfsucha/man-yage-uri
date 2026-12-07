@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chooseSuwonWorship, findDatedSuwonFeedWorship, findLatestSuwonStream, findTodaySuwonWorship, isSuwonDawnWindow, parseSuwonWatchWorship, resolveSuwonPlayback, suwonWorshipTitle } from "./suwon-worship";
+import { isSuwonSunday, isSuwonTransitionWindow, parseSuwonDataVideo, querySuwonDataApi, suwonChannelId, chooseSuwonWorship, findDatedSuwonFeedWorship, findLatestSuwonStream, findTodaySuwonWorship, isSuwonDawnWindow, parseSuwonWatchWorship, resolveSuwonPlayback, suwonWorshipTitle } from "./suwon-worship";
 
 const entry = (title: string, date: string, id = "qVqgT2ju4mc") => `<entry><yt:videoId>${id}</yt:videoId><title>${title}</title><media:description>${date}</media:description></entry>`;
 const now = new Date("2026-11-11T22:00:00Z");
@@ -166,5 +166,72 @@ describe("Suwon dawn playback", () => {
   });
   it("ignores a live endpoint pointing at a previous date", async () => {
     expect(await resolveSuwonPlayback("", "", november27, reader({ "/live": watch(previous, "live") }))).toBeNull();
+  });
+});
+
+describe("Suwon official metadata recovery and schedule", () => {
+  const monday = new Date("2026-12-06T20:15:00Z");
+  const sunday = new Date("2026-12-05T20:15:00Z");
+  const id = "3h-iy5pQ1d4";
+  const xml = entry("26년 12월 7일 월요일 새벽기도회", "", id);
+  const allowed = new Set([id]);
+  const live = {
+    id, snippet: { channelId: suwonChannelId, title: "26년 12월 7일 월요일 새벽기도회", liveBroadcastContent: "live" },
+    status: { embeddable: true, privacyStatus: "public" },
+    liveStreamingDetails: { actualStartTime: "2026-12-06T20:10:32Z" },
+  };
+  const blocked = () => Promise.resolve('<script>var ytInitialPlayerResponse = {"playabilityStatus":{"status":"LOGIN_REQUIRED"}};</script>');
+  it("recovers today's live from authorized official metadata when watch asks to log in", async () => {
+    const outcomes: string[] = [];
+    const found = await resolveSuwonPlayback("", xml, monday, blocked, {
+      byDataApi: async (ids, date) => {
+        expect(ids).toEqual([id]);
+        return [parseSuwonDataVideo(live, allowed, date)!];
+      },
+      probe: e => outcomes.push(e.outcome),
+    });
+    expect(found).toEqual({ videoId: id, date: "2026-12-07", live: true });
+    expect(outcomes).toContain("LOGIN_REQUIRED");
+  });
+  it("never promotes feed hints alone, wrong channels, private/restricted or upcoming videos", async () => {
+    expect(await resolveSuwonPlayback("", xml, monday, blocked)).toBeNull();
+    for (const item of [
+      { ...live, status: { ...live.status, embeddable: false } },
+      { ...live, status: { ...live.status, privacyStatus: "private" } },
+      { ...live, contentDetails: { contentRating: { ytRating: "ytAgeRestricted" } } },
+      { ...live, snippet: { ...live.snippet, channelId: "wrong" } },
+      { ...live, snippet: { ...live.snippet, liveBroadcastContent: "upcoming" } },
+      { ...live, liveStreamingDetails: {} },
+    ]) expect(parseSuwonDataVideo(item, allowed, monday)).toBeNull();
+    expect(parseSuwonDataVideo(live, new Set(["wrong-id"]), monday)).toBeNull();
+  });
+  it("accepts the same finished event only when the replay has a positive duration", () => {
+    const ended = { ...live, snippet: { ...live.snippet, liveBroadcastContent: "none" },
+      liveStreamingDetails: { ...live.liveStreamingDetails, actualEndTime: "2026-12-06T21:03:23Z" } };
+    expect(parseSuwonDataVideo({ ...ended, contentDetails: { duration: "PT53M" } }, allowed, monday))
+      .toEqual({ videoId: id, date: "2026-12-07", live: false });
+    expect(parseSuwonDataVideo({ ...ended, contentDetails: { duration: "PT0S" } }, allowed, monday)).toBeNull();
+  });
+  it("does not expect or poll for a Sunday broadcast", async () => {
+    let openedLive = false;
+    await resolveSuwonPlayback("", "", sunday, async () => { openedLive = true; return ""; });
+    expect(openedLive).toBe(false);
+    expect(isSuwonSunday(sunday)).toBe(true);
+    expect(isSuwonTransitionWindow(sunday)).toBe(false);
+    expect(isSuwonTransitionWindow(monday)).toBe(true);
+    expect(isSuwonTransitionWindow(new Date("2026-12-06T19:50:00Z"))).toBe(true);
+    expect(isSuwonTransitionWindow(new Date("2026-12-06T21:45:00Z"))).toBe(false);
+  });
+  it("uses a single metadata batch with credentials in headers and never logs a key", async () => {
+    const outcomes: unknown[] = [];
+    const request = async (url: string | URL | Request, init?: RequestInit) => {
+      expect(String(url)).toContain("/youtube/v3/videos?");
+      expect(String(url)).not.toContain("test-key");
+      expect(new Headers(init?.headers).get("x-goog-api-key")).toBe("test-key");
+      return new Response(JSON.stringify({items:[live]}), { status: 200 });
+    };
+    expect(await querySuwonDataApi([id,id], monday, "test-key", e => outcomes.push(e), request)).toHaveLength(1);
+    expect(await querySuwonDataApi([id], monday, undefined, e => outcomes.push(e), request)).toEqual([]);
+    expect(JSON.stringify(outcomes)).not.toContain("test-key");
   });
 });
