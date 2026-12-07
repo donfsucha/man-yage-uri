@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isSuwonSunday, isSuwonTransitionWindow, parseSuwonDataVideo, querySuwonDataApi, suwonChannelId, chooseSuwonWorship, findDatedSuwonFeedWorship, findLatestSuwonStream, findTodaySuwonWorship, isSuwonDawnWindow, parseSuwonWatchWorship, resolveSuwonPlayback, suwonWorshipTitle } from "./suwon-worship";
+import { findSuwonPublicCandidates, verifySuwonOembed, isSuwonSunday, isSuwonTransitionWindow, parseSuwonDataVideo, querySuwonDataApi, suwonChannelId, chooseSuwonWorship, findDatedSuwonFeedWorship, findLatestSuwonStream, findTodaySuwonWorship, isSuwonDawnWindow, parseSuwonWatchWorship, resolveSuwonPlayback, suwonWorshipTitle } from "./suwon-worship";
 
 const entry = (title: string, date: string, id = "qVqgT2ju4mc") => `<entry><yt:videoId>${id}</yt:videoId><title>${title}</title><media:description>${date}</media:description></entry>`;
 const now = new Date("2026-11-11T22:00:00Z");
@@ -180,7 +180,7 @@ describe("Suwon official metadata recovery and schedule", () => {
     status: { embeddable: true, privacyStatus: "public" },
     liveStreamingDetails: { actualStartTime: "2026-12-06T20:10:32Z" },
   };
-  const blocked = () => Promise.resolve('<script>var ytInitialPlayerResponse = {"playabilityStatus":{"status":"LOGIN_REQUIRED"}};</script>');
+  const blocked = () => Promise.resolve('<script>var ytInitialPlayerResponse = {"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm you are not a bot"}};</script>');
   it("recovers today's live from authorized official metadata when watch asks to log in", async () => {
     const outcomes: string[] = [];
     const found = await resolveSuwonPlayback("", xml, monday, blocked, {
@@ -233,5 +233,55 @@ describe("Suwon official metadata recovery and schedule", () => {
     expect(await querySuwonDataApi([id,id], monday, "test-key", e => outcomes.push(e), request)).toHaveLength(1);
     expect(await querySuwonDataApi([id], monday, undefined, e => outcomes.push(e), request)).toEqual([]);
     expect(JSON.stringify(outcomes)).not.toContain("test-key");
+  });
+});
+
+describe("Suwon keyless cross-check", () => {
+  const now = new Date("2026-12-06T20:15:00Z");
+  const id = "3h-iy5pQ1d4";
+  const datedTitle = "26년 12월 7일 월요일 새벽기도회";
+  const officialFeed = entry(datedTitle, "", id);
+  const model = (mode: "live" | "ended" | "upcoming") => ({ lockupViewModel: {
+    contentId: id, metadata: {lockupMetadataViewModel: {title: {content: datedTitle}, metadata: {
+      time: mode === "ended" ? "Streamed 1 hour ago" : mode === "upcoming" ? "Scheduled" : "",
+    }}}, contentImage: {badge: {
+      style: mode === "live" ? "LIVE_NOW" : mode === "upcoming" ? "UPCOMING" : "THUMBNAIL_OVERLAY_BADGE_STYLE_DEFAULT",
+      text: mode === "ended" ? "51:18" : "",
+    }},
+  }});
+  const streams = (mode: "live" | "ended" | "upcoming") =>
+    `<script>var ytInitialData = ${JSON.stringify({items:[model(mode)]})};</script>`;
+  const officialOEmbed = {
+    type: "video", provider_url: "https://www.youtube.com/", author_url: "https://www.youtube.com/@SuwonJeilCh",
+    title: datedTitle, html: `<iframe src="https://www.youtube.com/embed/${id}?feature=oembed"></iframe>`,
+  };
+  const request = (changed = officialOEmbed, status = 200) =>
+    async () => new Response(JSON.stringify(changed), {status});
+  const bot = async () => '<script>var ytInitialPlayerResponse = {"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm you are not a bot"}};</script>';
+  it("uses only an agreed current live candidate and lets the iframe enforce playback", async () => {
+    const found = await resolveSuwonPlayback(streams("live"), officialFeed, now, bot, {
+      verifyPublic: (c, at) => verifySuwonOembed(c, at, undefined, request()),
+    });
+    expect(found).toEqual({ videoId: id, date: "2026-12-07", live: true, provisional: true });
+  });
+  it("requires explicit completed replay evidence, not a merely scheduled/recent listing", () => {
+    expect(findSuwonPublicCandidates(streams("ended"), officialFeed, now)[0]?.live).toBe(false);
+    expect(findSuwonPublicCandidates(streams("upcoming"), officialFeed, now)).toEqual([]);
+    expect(findSuwonPublicCandidates(streams("live"), entry("26년 12월 6일 새벽기도회", "", id), now)).toEqual([]);
+  });
+  it("rejects wrong authors, mismatched embed, HTTP denial and ambiguous blocks", async () => {
+    const [candidate] = findSuwonPublicCandidates(streams("live"), officialFeed, now);
+    expect(await verifySuwonOembed(candidate, now, undefined, request({...officialOEmbed, author_url:"https://www.youtube.com/@other"}))).toBe(false);
+    expect(await verifySuwonOembed(candidate, now, undefined, request({...officialOEmbed, html:'<iframe src="https://www.youtube.com/embed/aaaaaaaaaaa"></iframe>'}))).toBe(false);
+    expect(await verifySuwonOembed(candidate, now, undefined, request(officialOEmbed, 401))).toBe(false);
+    for (const playabilityStatus of [
+      {status: "LOGIN_REQUIRED", reason: "Sign in to confirm your age"},
+      {status: "UNPLAYABLE", reason: "Private video"},
+      {status: "OK", playableInEmbed: false},
+      {status: "LOGIN_REQUIRED"},
+    ]) {
+      const blocked = async () => `<script>var ytInitialPlayerResponse = ${JSON.stringify({playabilityStatus})};</script>`;
+      expect(await resolveSuwonPlayback(streams("live"), officialFeed, now, blocked, {verifyPublic: async () => true})).toBeNull();
+    }
   });
 });
