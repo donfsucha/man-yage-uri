@@ -1,7 +1,7 @@
 import {
   isSuwonDawnWindow, isSuwonSunday, isSuwonTransitionWindow, previousSuwonReplay,
   querySuwonDataApi, resolveSuwonPlayback, suwonFeedUrl, suwonKoreaDate, suwonStreamsUrl,
-  suwonWorshipTitle, verifiedSuwonReplay, type SuwonProbe,
+  suwonWorshipTitle, verifiedSuwonReplay, verifySuwonOembed, type SuwonProbe,
 } from "@/lib/xcan/suwon-worship";
 import { unstable_cache } from "next/cache";
 import { isRecentReplay, needsReplayLabel, playbackRevalidationSeconds } from "@/lib/xcan/dated-replay";
@@ -31,6 +31,7 @@ async function readSuwonPlayback(now: Date) {
   }
   const matched = await resolveSuwonPlayback(read(suwonStreamsUrl), read(suwonFeedUrl), now, read, {
     byDataApi: (ids, at) => querySuwonDataApi(ids, at, process.env.YOUTUBE_DATA_API_KEY, probe),
+    verifyPublic: (candidate, at) => verifySuwonOembed(candidate, at, probe),
     probe,
   });
   if (isSuwonDawnWindow(now)) {
@@ -58,15 +59,15 @@ export default async function SuwonWorshipPage() {
   const current = source?.date === today && (!source.live ||
     (checked && !needsReplayLabel(checked.checkedAt, now.getTime()))) ? source : null;
   // Preserve the already verified manual slot for this day only; prefer genuine live.
-  const verifiedTodayReplay = today === "2026-12-07"
+  const verifiedTodayReplay: typeof current = today === "2026-12-07"
     ? { videoId: "3h-iy5pQ1d4", date: "2026-12-07", live: false }
     : null;
   const worship = current ?? verifiedTodayReplay;
   if (worship) return (
     <>
-      <SuwonRefresh enabled={transition && (worship.live || !current)} />
+      <SuwonRefresh enabled={transition && (worship.live || worship.provisional || !current)} />
       <script dangerouslySetInnerHTML={{ __html: "if (window.AndroidBot) window.xcanFullscreenClickBound = true;" }} />
-      <SuwonPlayer videoId={worship.videoId} title={suwonWorshipTitle(worship, now, !worship.live)} />
+      <SuwonPlayer key={worship.videoId} videoId={worship.videoId} title={suwonWorshipTitle(worship, now, !worship.live)} suwonAutoStatus={{ provisional: Boolean(worship.provisional), live: worship.live }} />
     </>
   );
 
