@@ -46,7 +46,6 @@ type YouTubePlayer = {
   }) => void;
   getCurrentTime: () => number;
   getPlayerState: () => number;
-  getVideoUrl?: () => string;
   setPlaybackRate?: (rate: number) => void;
   setOption?: (module: string, option: string, value: unknown) => void;
   unloadModule?: (module: string) => void;
@@ -560,7 +559,7 @@ export default function BibleWebStartPage() {
           const index = activeIndexRef.current;
           if (retryAt && retryAt.index !== index) retryAt = null;
           const video = koreanBibleVideos[index];
-          const currentUrl = player.getVideoUrl?.();
+          const currentUrl = (player as YouTubePlayer & { getVideoUrl?: () => string }).getVideoUrl?.();
           const currentId = currentUrl ? new URL(currentUrl).searchParams.get("v") : null;
           const seconds = player.getCurrentTime();
           const state = player.getPlayerState();
