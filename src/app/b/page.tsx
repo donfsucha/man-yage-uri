@@ -558,6 +558,7 @@ export default function BibleWebStartPage() {
       if (recoveryTrial) {
         try {
           const index = activeIndexRef.current;
+          if (retryAt && retryAt.index !== index) retryAt = null;
           const video = koreanBibleVideos[index];
           const currentUrl = player.getVideoUrl?.();
           const currentId = currentUrl ? new URL(currentUrl).searchParams.get("v") : null;
