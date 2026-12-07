@@ -74,10 +74,17 @@ function openWorshipFullscreen() {
   requestVideoFullscreen();
 }
 
-export default function SuwonPlayer({ videoId: youtubeVideoId, title = "수원제일교회 새벽기도회" }: { videoId: string; title?: string }) {
+export default function SuwonPlayer({ videoId: youtubeVideoId, title = "수원제일교회 새벽기도회", suwonAutoStatus }: {
+  videoId: string; title?: string; suwonAutoStatus?: { provisional: boolean; live: boolean };
+}) {
   const playerRef = useRef<YouTubePlayer | null>(null);
   const [isReady, setIsReady] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [blockedVideoId, setBlockedVideoId] = useState<string>();
+  const statusEnabled = Boolean(suwonAutoStatus);
+  const blocked = statusEnabled && blockedVideoId === youtubeVideoId;
+  const displayTitle = suwonAutoStatus?.provisional && !isPlaying
+    ? `수원제일교회 새벽기도회 · ${suwonAutoStatus.live ? "실시간 연결 확인 중" : "다시보기 연결 확인 중"}` : title;
   const [showChrome, setShowChrome] = useState(true);
   const [isXcanApp, setIsXcanApp] = useState(false);
   const chromeTimerRef = useRef<number | null>(null);
@@ -148,9 +155,14 @@ export default function SuwonPlayer({ videoId: youtubeVideoId, title = "수원�
               openWorshipFullscreen();
               applyYoutubePlaybackRate(event.target);
               disableYoutubeCaptions(event.target);
+              setBlockedVideoId(undefined);
               setIsPlaying(true);
             }
           },
+          ...(statusEnabled ? {
+            onError: () => { setBlockedVideoId(youtubeVideoId); setIsPlaying(false); },
+            onAutoplayBlocked: () => setIsPlaying(false),
+          } : {}),
         },
       });
     };
@@ -171,7 +183,7 @@ export default function SuwonPlayer({ videoId: youtubeVideoId, title = "수원�
       playerRef.current?.destroy?.();
       window.onYouTubeIframeAPIReady = undefined;
     };
-  }, [youtubeVideoId]);
+  }, [youtubeVideoId, statusEnabled]);
 
   const shouldHideChrome = isXcanApp && isPlaying && !showChrome;
 
@@ -179,7 +191,7 @@ export default function SuwonPlayer({ videoId: youtubeVideoId, title = "수원�
     openWorshipFullscreen();
     applyYoutubePlaybackRate(playerRef.current);
     playerRef.current?.playVideo?.();
-    setIsPlaying(true);
+    if (!statusEnabled) setIsPlaying(true);
   };
 
   return (
@@ -197,7 +209,7 @@ export default function SuwonPlayer({ videoId: youtubeVideoId, title = "수원�
             {"XC-400 \uC131\uACBD\uD1B5\uB3C5 \uAC70\uCE58\uB300"}
           </p>
           <h1 className="mt-0.5 text-base font-black leading-tight tracking-normal sm:text-lg">
-            {title}
+            {displayTitle}
           </h1>
         </div>
 
@@ -205,7 +217,12 @@ export default function SuwonPlayer({ videoId: youtubeVideoId, title = "수원�
           <div className="w-full bg-black">
             <div id="youtube-shell" className={`relative w-full ${isXcanApp ? "h-dvh" : "aspect-video"}`}>
               <div id="youtube-player" className="absolute inset-0 h-full w-full" />
-              {(!isReady || !isPlaying) && (
+              {blocked ? (
+                <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-black/75 p-6 text-center">
+                  <p>유튜브에서 이 영상의 재생을 허용하지 않았거나 연결에 실패했습니다.</p>
+                  <a className="underline" href={`https://www.youtube.com/watch?v=${youtubeVideoId}`}>공식 유튜브에서 보기</a>
+                </div>
+              ) : (!isReady || !isPlaying) && (
                 <button
                   className="absolute inset-0 flex h-full w-full flex-col items-center justify-center gap-3 bg-black/55 px-6 text-center"
                   type="button"

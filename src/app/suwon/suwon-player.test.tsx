@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import SuwonPlayer from "./suwon-player";
 import { requestVideoFullscreen } from "@/lib/xcan/fullscreen";
@@ -42,5 +42,23 @@ describe("SuwonPlayer", () => {
     options.events.onStateChange({ data: 1, target: {} });
     expect(landscape).not.toHaveBeenCalled();
     expect(requestVideoFullscreen).not.toHaveBeenCalled();
+  });
+});
+
+describe("Suwon-only provisional playback state", () => {
+  it("does not mark playback until PLAYING and shows the official option on a player error", () => {
+    const handle = { playVideo: vi.fn(), destroy: vi.fn() };
+    const player = vi.fn(function () { return handle; });
+    window.YT = { Player: player, PlayerState: { PLAYING: 1, ENDED: 0 } } as unknown as typeof window.YT;
+    render(<SuwonPlayer videoId="3h-iy5pQ1d4" title="수원제일교회 새벽기도회 · 실시간" suwonAutoStatus={{ provisional: true, live: true }} />);
+    fireEvent.click(screen.getByRole("button", {name:/새벽기도회 · 실시간 재생/}));
+    expect(screen.getByText(/실시간 연결 확인 중/)).toBeTruthy();
+    const events = (player.mock.calls as unknown as Array<[string, {events: {
+      onStateChange: (event: {data: number; target: typeof handle}) => void; onError: () => void;
+    }}]>)[0][1].events;
+    act(() => events.onStateChange({data:1,target:handle}));
+    expect(screen.queryByText(/실시간 연결 확인 중/)).toBeNull();
+    act(() => events.onError());
+    expect(screen.getByRole("link", {name:"공식 유튜브에서 보기"}).getAttribute("href")).toBe("https://www.youtube.com/watch?v=3h-iy5pQ1d4");
   });
 });
