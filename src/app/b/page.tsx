@@ -46,6 +46,7 @@ type YouTubePlayer = {
   }) => void;
   getCurrentTime: () => number;
   getPlayerState: () => number;
+  getVideoUrl?: () => string;
   setPlaybackRate?: (rate: number) => void;
   setOption?: (module: string, option: string, value: unknown) => void;
   unloadModule?: (module: string) => void;
@@ -242,6 +243,61 @@ function saveProgress(player: YouTubePlayer, index: number, completedDays: numbe
   });
 }
 
+type TrialSample = { index: number; now: number; seconds: number; state: number; usable: boolean };
+
+function createBibleRecoveryTrial() {
+  let index = -1;
+  let last = 0;
+  let position = 0;
+  let moved = false;
+  let stoppedSince: number | null = null;
+  let retried = false;
+  let offered = false;
+
+  return (sample: TrialSample): { type: "retry" | "offer"; position: number } | undefined => {
+    if (!Number.isFinite(sample.seconds) || !Number.isFinite(sample.now) || sample.seconds < 0) return;
+    if (index !== sample.index) {
+      index = sample.index;
+      position = sample.seconds;
+      moved = false;
+      retried = false;
+      offered = false;
+      stoppedSince = null;
+    }
+    const gap = sample.now - last;
+    last = sample.now;
+    // Only documented playing, buffering, and unstarted states qualify. A
+    // deliberate pause, completed video, hidden tab, or lost connection never auto-resumes.
+    if (!sample.usable || gap < 0 || gap > 4500 || ![1, 3, -1].includes(sample.state)) {
+      stoppedSince = null;
+      return;
+    }
+    if (sample.state === 1 && sample.seconds > position + 0.25) {
+      moved = true;
+      position = sample.seconds;
+      stoppedSince = null;
+      return;
+    }
+    if (!retried && sample.state === 1 && sample.seconds + 2 < position) {
+      position = sample.seconds;
+      moved = false;
+      stoppedSince = null;
+      return;
+    }
+    if (!moved) return;
+    if (stoppedSince === null) stoppedSince = sample.now;
+    if (!retried && sample.now - stoppedSince >= 15000) {
+      retried = true;
+      stoppedSince = sample.now;
+      return { type: "retry", position: Math.floor(position) };
+    }
+    if (retried && !offered && sample.now - stoppedSince >= 20000) {
+      offered = true;
+      return { type: "offer", position: Math.floor(position) };
+    }
+  };
+}
+
 function toggleDay(completedDays: number[], day: number) {
   const next = new Set(completedDays);
   if (next.has(day)) {
@@ -279,6 +335,7 @@ export default function BibleWebStartPage() {
   const [savedProgress, setSavedProgress] = useState<SavedProgress>(emptyProgress);
   const [isReady, setIsReady] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [trialFallback, setTrialFallback] = useState<{ videoId: string; position: number } | null>(null);
   const [isPlanOpen, setIsPlanOpen] = useState(false);
   const [openGroupKey, setOpenGroupKey] = useState<string | null>(null);
   const [showChrome, setShowChrome] = useState(true);
@@ -370,6 +427,7 @@ export default function BibleWebStartPage() {
 
   const startAtIndex = (index: number, seconds = 0) => {
     chapterProgressRef.current?.resetSample();
+    setTrialFallback(null);
     const safeIndex = Math.min(koreanBibleVideos.length - 1, Math.max(0, index));
     const video = koreanBibleVideos[safeIndex] ?? koreanBibleVideos[0];
     const nextProgress = {
@@ -399,7 +457,11 @@ export default function BibleWebStartPage() {
 
   useEffect(() => {
     const progress = loadSavedProgress();
-    const planRequested = new URLSearchParams(window.location.search).get("openPlan") === "1";
+    const params = new URLSearchParams(window.location.search);
+    const planRequested = params.get("openPlan") === "1";
+    const recoveryTrial = params.get("recoveryTrial") === "1" && /Android 10(?:[;.)\s]|$)/i.test(navigator.userAgent);
+    const checkRecovery = createBibleRecoveryTrial();
+    let retryAt: { index: number; position: number } | null = null;
     planOpenRef.current = planRequested;
     activeIndexRef.current = progress.index;
     completedDaysRef.current = progress.completedDays;
@@ -418,7 +480,7 @@ export default function BibleWebStartPage() {
         playerVars: {
           autoplay: planRequested ? 0 : 1,
           controls: 1,
-          playsinline: 0,
+          playsinline: recoveryTrial ? 1 : 0,
           rel: 0,
           origin: "https://ifwe.cnanfc.com",
           cc_load_policy: 0,
@@ -443,7 +505,9 @@ export default function BibleWebStartPage() {
               applyYoutubePlaybackRate(event.target);
               disableYoutubeCaptions(event.target);
               setIsPlaying(true);
-              saveProgress(event.target, activeIndexRef.current, completedDaysRef.current);
+              if (retryAt?.index !== activeIndexRef.current) {
+                saveProgress(event.target, activeIndexRef.current, completedDaysRef.current);
+              }
             }
 
             if (event.data === window.YT?.PlayerState.ENDED) {
@@ -491,11 +555,41 @@ export default function BibleWebStartPage() {
     const coverageTimer = window.setInterval(() => {
       const player = playerRef.current;
       if (!player) return;
+      if (recoveryTrial) {
+        try {
+          const index = activeIndexRef.current;
+          const video = koreanBibleVideos[index];
+          const currentUrl = player.getVideoUrl?.();
+          const currentId = currentUrl ? new URL(currentUrl).searchParams.get("v") : null;
+          const seconds = player.getCurrentTime();
+          const state = player.getPlayerState();
+          const usable = !planOpenRef.current && document.visibilityState === "visible" && navigator.onLine &&
+            Boolean(video?.videoId && video.videoId === currentId);
+          if (usable && state === 1 && retryAt?.index === index && seconds > retryAt.position + 1) {
+            retryAt = null;
+            setTrialFallback(null);
+          }
+          const finding = checkRecovery({ index, now: performance.now(), seconds, state, usable });
+          if (finding && video?.videoId) {
+            if (finding.type === "retry") {
+              retryAt = { index, position: finding.position };
+              saveProgressSnapshot({ index, seconds: finding.position, completedDays: completedDaysRef.current, updatedAt: new Date().toISOString() });
+              console.info("[XCAN trial] restoring", { videoId: video.videoId, ...finding });
+              playBibleVideo(player, video, finding.position);
+            } else {
+              console.info("[XCAN trial] recovery not confirmed", { videoId: video.videoId, ...finding });
+              setTrialFallback({ videoId: video.videoId, position: finding.position });
+            }
+          }
+        } catch {
+          // Passive sampling must never interrupt normal playback.
+        }
+      }
       chapterProgressRef.current?.sample(koreanBibleVideos[activeIndexRef.current], player.getCurrentTime(), (player as YouTubePlayer & { getDuration?: () => number }).getDuration?.() ?? 0, (player as YouTubePlayer & { getPlaybackRate?: () => number }).getPlaybackRate?.() ?? 1, player.getPlayerState() === window.YT?.PlayerState.PLAYING);
     }, 1000);
 
     saveTimerRef.current = window.setInterval(() => {
-      if (!playerRef.current) return;
+      if (!playerRef.current || retryAt?.index === activeIndexRef.current) return;
       if (playerRef.current.getPlayerState?.() === window.YT?.PlayerState.PLAYING) {
         saveProgress(playerRef.current, activeIndexRef.current, completedDaysRef.current);
       }
@@ -542,6 +636,15 @@ export default function BibleWebStartPage() {
             </div>
           </div>
         </div>
+
+        {trialFallback && (
+          <a
+            className="absolute bottom-4 left-4 z-30 rounded-xl bg-black/90 px-5 py-3 text-white"
+            href={`https://www.youtube.com/watch?v=${trialFallback.videoId}&t=${trialFallback.position}s`}
+          >
+            멈춘 위치를 유튜브에서 열기
+          </a>
+        )}
 
         {!isXcanApp && shouldHideChrome && (
           <button
