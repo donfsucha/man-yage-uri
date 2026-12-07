@@ -154,7 +154,7 @@ export function findTodaySuwonWorship(xml: string, now = new Date()): string | n
   return latest?.url ?? null;
 }
 
-export type SuwonWorship = { videoId: string; date: string | null; live: boolean };
+export type SuwonWorship = { videoId: string; date: string | null; live: boolean; provisional?: true };
 
 export const verifiedSuwonReplay: SuwonWorship = { videoId: "fiQpNKbegYw", date: "2026-11-24", live: false };
 export const previousSuwonReplay: SuwonWorship = { videoId: "RPCDnFNlM7Q", date: "2026-11-23", live: false };
@@ -192,6 +192,85 @@ export function findDatedSuwonFeedCandidates(xml: string, now = new Date()): Suw
 
 export function findDatedSuwonFeedWorship(xml: string, now = new Date()): SuwonWorship | null {
   return findDatedSuwonFeedCandidates(xml, now)[0] ?? null;
+}
+
+/** A public no-key candidate needs an explicit channel status, the same current-day
+ * official RSS ID, and independently matching oEmbed channel/title/embed identity.
+ * The official iframe still controls actual access and playback. */
+export function findSuwonPublicCandidates(streams: string, feed: string, now: Date): SuwonWorship[] {
+  const today = suwonKoreaDate(now);
+  if (isSuwonSunday(now)) return [];
+  const dated = new Set(findDatedSuwonFeedCandidates(feed, now).filter(item => item.date === today).map(item => item.videoId));
+  if (!dated.size) return [];
+  const data = readYouTubeJson(streams, "ytInitialData");
+  const matches = new Map<string, SuwonWorship>();
+  const visit = (node: unknown): void => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) { node.forEach(visit); return; }
+    const r = node as Record<string, unknown>;
+    const model = r.lockupViewModel as {
+      contentId?: string;
+      metadata?: {lockupMetadataViewModel?: {title?: {content?: string}; metadata?: unknown}};
+      contentImage?: unknown;
+    } | undefined;
+    const legacy = (r.videoRenderer ?? r.gridVideoRenderer) as {
+      videoId?: string; title?: {simpleText?: string; runs?: {text: string}[]};
+      lengthText?: {simpleText?: string}; publishedTimeText?: {simpleText?: string};
+      badges?: unknown; thumbnailOverlays?: unknown; upcomingEventData?: unknown;
+    } | undefined;
+    const id = model?.contentId ?? legacy?.videoId;
+    const title = model?.metadata?.lockupMetadataViewModel?.title?.content ??
+      legacy?.title?.simpleText ?? legacy?.title?.runs?.map(item => item.text).join("") ?? "";
+    if (id && dated.has(id) && dawnTitle.test(title) && (!worshipDate(title) || worshipDate(title) === today)) {
+      const markers = JSON.stringify([model?.contentImage, legacy?.badges, legacy?.thumbnailOverlays]);
+      const meta = JSON.stringify([model?.metadata?.lockupMetadataViewModel?.metadata, legacy?.publishedTimeText]);
+      const isLive = /"(?:LIVE_NOW|BADGE_STYLE_TYPE_LIVE_NOW|LIVE|THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE)"/.test(markers);
+      const scheduled = Boolean(legacy?.upcomingEventData) ||
+        /"(?:UPCOMING|BADGE_STYLE_TYPE_UPCOMING|THUMBNAIL_OVERLAY_BADGE_STYLE_UPCOMING)"/.test(markers) ||
+        /scheduled|upcoming|예정/i.test(meta);
+      const streamed = /\bstreamed\b|스트리밍 시간|실시간 스트리밍:/i.test(meta);
+      const duration = [legacy?.lengthText?.simpleText ?? "", markers].some(value =>
+        [...value.matchAll(/(?:^|[^0-9:])((?:[0-9]+:)?[0-9]{1,2}:[0-9]{2})(?=$|[^0-9:])/g)]
+          .some(([, time]) => /[1-9]/.test(time)));
+      if (isLive && !scheduled) matches.set(id, { videoId: id, date: today, live: true, provisional: true });
+      else if (!matches.has(id) && !scheduled && streamed && duration) {
+        matches.set(id, { videoId: id, date: today, live: false, provisional: true });
+      }
+    }
+    Object.values(r).forEach(visit);
+  };
+  visit(data);
+  return [...matches.values()].sort((a, b) => Number(b.live) - Number(a.live));
+}
+
+const suwonAuthors = new Set(["/@suwonjeilch", "/channel/" + suwonChannelId.toLowerCase()]);
+
+export async function verifySuwonOembed(candidate: SuwonWorship, now: Date, probe?: SuwonProbe, request = fetch): Promise<boolean> {
+  const videoId = candidate.videoId;
+  if (!youtubeVideoId.test(videoId)) return false;
+  const endpoint = new URL("https://www.youtube.com/oembed");
+  endpoint.searchParams.set("url", `https://www.youtube.com/watch?v=${videoId}`);
+  endpoint.searchParams.set("format", "json");
+  const started = Date.now();
+  try {
+    const response = await request(endpoint, { cache: "no-store", signal: AbortSignal.timeout(3500) });
+    probe?.({ source: "oembed", outcome: `http-${response.status}`, videoId, elapsedMs: Date.now() - started });
+    if (!response.ok) return false;
+    const data = await response.json() as {type?: string; provider_url?: string; title?: string; author_url?: string; html?: string};
+    const author = new URL(data.author_url ?? "");
+    const provider = new URL(data.provider_url ?? "");
+    const iframeSrc = data.html?.match(/<iframe\b[^>]*\bsrc=["']([^"']+)["']/i)?.[1];
+    const src = iframeSrc ? new URL(iframeSrc) : null;
+    const youtube = (u: URL | null) => u?.protocol === "https:" && (u.hostname === "www.youtube.com" || u.hostname === "youtube.com");
+    const date = worshipDate(data.title ?? "");
+    return data.type === "video" && youtube(provider) && youtube(author) &&
+      suwonAuthors.has(author.pathname.replace(/\/$/, "").toLowerCase()) &&
+      dawnTitle.test(data.title ?? "") && (!date || date === suwonKoreaDate(now)) &&
+      youtube(src) && src?.pathname === `/embed/${videoId}`;
+  } catch (error) {
+    probe?.({ source: "oembed", outcome: error instanceof Error && error.name === "TimeoutError" ? "timeout" : "unverified", videoId, elapsedMs: Date.now() - started });
+    return false;
+  }
 }
 
 export function parseSuwonWatchWorship(html: string, candidateId: string): SuwonWorship | null {
@@ -240,7 +319,7 @@ export function isSuwonDawnWindow(now: Date): boolean {
 /** Watch HTML and the official Data API are independent verifiers; listings only discover IDs. */
 export async function resolveSuwonPlayback(
   streams: string | Promise<string>, feed: string | Promise<string>, now: Date, fetchWatch = getYouTubeText,
-  options: { byDataApi?: (ids: string[], now: Date) => Promise<SuwonWorship[]>; probe?: SuwonProbe } = {},
+  options: { byDataApi?: (ids: string[], now: Date) => Promise<SuwonWorship[]>; verifyPublic?: (candidate: SuwonWorship, now: Date) => Promise<boolean>; probe?: SuwonProbe } = {},
 ): Promise<SuwonWorship | null> {
   const today = suwonKoreaDate(now);
   const sunday = isSuwonSunday(now);
@@ -250,18 +329,24 @@ export async function resolveSuwonPlayback(
     const metadata = payload?.videoDetails as { videoId?: unknown } | undefined;
     const rawId = id ?? metadata?.videoId;
     const videoId = typeof rawId === "string" && youtubeVideoId.test(rawId) ? rawId : undefined;
-    const status = (payload?.playabilityStatus as { status?: unknown } | undefined)?.status;
+    const playability = payload?.playabilityStatus as { status?: unknown; playableInEmbed?: boolean; reason?: string; messages?: string[] } | undefined;
+    const status = playability?.status;
+    // A generic website bot-check is not positive evidence; an explicit restriction is a veto.
+    const genericBotPrompt = status === "LOGIN_REQUIRED" && !metadata?.videoId &&
+      /(?:confirm|verify).{0,40}(?:not a bot|human)|봇이 아님|로봇이 아님/i.test([playability?.reason, ...(Array.isArray(playability?.messages) ? playability.messages : [])].join(" "));
+    const denied = playability?.playableInEmbed === false ||
+      (typeof status === "string" && status !== "OK" && !genericBotPrompt);
     const value = videoId ? usable(parseSuwonWatchWorship(html, videoId)) : null;
     const outcome = value ? (value.live ? "live" : "replay") : !html ? "empty" :
       typeof status === "string" && /^[A-Z_]{1,40}$/.test(status) && status !== "OK" ? status : "unverified";
     options.probe?.({ source, outcome, videoId, date: value?.date });
-    return { value, videoId };
+    return { value, videoId, denied };
   }
   const active = isSuwonDawnWindow(now) && !sunday ? (async () => {
     const html = await fetchWatch(suwonLiveUrl).catch(() => "");
     const direct = inspect(html, undefined, "live");
     return { ...direct, value: direct.value?.date === today ? direct.value : null };
-  })() : Promise.resolve({ value: null, videoId: undefined });
+  })() : Promise.resolve({ value: null, videoId: undefined, denied: false });
   const listed = (async () => {
     const [streamText, feedText] = await Promise.all([
       Promise.resolve(streams).catch(() => ""), Promise.resolve(feed).catch(() => ""),
@@ -270,22 +355,31 @@ export async function resolveSuwonPlayback(
     const fromFeed = findDatedSuwonFeedCandidates(feedText, now).slice(0, 4).map(({ videoId }) => videoId);
     options.probe?.({ source: "streams", outcome: `candidates-${fromStreams.length}` });
     options.probe?.({ source: "feed", outcome: `candidates-${fromFeed.length}` });
-    return [...new Set([...fromStreams, ...fromFeed])];
+    return { ids: [...new Set([...fromStreams, ...fromFeed])], streamText, feedText };
   })();
   const direct = await active;
   if (direct.value?.live) return direct.value;
-  const ids = [...new Set([...(direct.videoId ? [direct.videoId] : []), ...await listed])];
+  const sources = await listed;
+  const ids = [...new Set([...(direct.videoId ? [direct.videoId] : []), ...sources.ids])];
   if (!ids.length) return direct.value;
   const fromApi = options.byDataApi
     ? options.byDataApi(ids, now).catch(() => [])
     : Promise.resolve([]);
   const fromWatch = Promise.all(ids.map(async id =>
-    inspect(await fetchWatch(`https://www.youtube.com/watch?v=${id}`).catch(() => ""), id, "watch").value));
-  const api = await fromApi;
-  const current = api.find(value => value.live && value.date === today && !sunday);
-  if (current) return current;
-  // Prefer a current watch stream over a replay when the Data API has not yet updated.
-  return chooseSuwonWorship([direct.value, ...await fromWatch, ...api.map(usable)], now);
+    inspect(await fetchWatch(`https://www.youtube.com/watch?v=${id}`).catch(() => ""), id, "watch")));
+  const candidate = findSuwonPublicCandidates(sources.streamText, sources.feedText, now)[0];
+  const publicResult = candidate && options.verifyPublic
+    ? options.verifyPublic(candidate, now).catch(() => false) : Promise.resolve(false);
+  const [api, watch, independentlyPublic] = await Promise.all([fromApi, fromWatch, publicResult]);
+  const blocked = new Set([direct, ...watch].filter(item => item.denied).map(item => item.videoId));
+  const verified = chooseSuwonWorship([direct.value, ...watch.map(item => item.value),
+    ...api.filter(item => !blocked.has(item.videoId)).map(usable)], now);
+  if (verified?.date === today) return verified;
+  if (candidate && independentlyPublic && !blocked.has(candidate.videoId)) {
+    options.probe?.({ source: "official-public", outcome: candidate.live ? "provisional-live" : "provisional-replay", videoId: candidate.videoId, date: candidate.date });
+    return candidate;
+  }
+  return verified;
 }
 
 export function suwonWorshipTitle(worship: SuwonWorship, now = new Date(), fallback = false): string {
