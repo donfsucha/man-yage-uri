@@ -90,6 +90,14 @@ const verifiedQtReplays: Record<string, QtReplay[]> = {
   "5": [{ id: "cF-7AJXcZ7s", date: "2026-11-23" }, { id: "UXTLRJDwPjs", date: "2026-11-20" }],
 };
 
+// Same-day emergency fallback; do not advertise it as tomorrow's selection.
+const manualQtToday: Record<string, QtReplay> = {
+  "1": { id: "l30YGKu12Ak", date: "2026-12-19" },
+  "2": { id: "JMg5j13BFfg", date: "2026-12-19" },
+  "3": { id: "mMwIvVM1K44", date: "2026-12-19" },
+  "4": { id: "totLR9TN4Yk", date: "2026-12-19" },
+};
+
 const qtChannelIds: Record<string, string> = {
   "1": "UCroCQn7T3UZsE8N5oyaIP1w",
   "2": "UCrW6Fzvzy-XKuWbc5qgi-VA",
@@ -106,6 +114,8 @@ export function qtKoreaDate(now: Date): string {
 export function verifiedQtReplay(content: string, now = new Date()): QtReplay | null {
   if (!Object.prototype.hasOwnProperty.call(verifiedQtReplays, content)) return null;
   const today = qtKoreaDate(now);
+  const manual = manualQtToday[content];
+  if (manual?.date === today) return manual;
   return verifiedQtReplays[content].find(({ date }) => date <= today) ?? null;
 }
 
