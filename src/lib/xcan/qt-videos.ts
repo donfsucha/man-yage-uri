@@ -92,9 +92,10 @@ const verifiedQtReplays: Record<string, QtReplay[]> = {
 
 // Same-day emergency fallback; do not advertise it as tomorrow's selection.
 const manualQtToday: Record<string, QtReplay> = {
-  "1": { id: "uekkhJqcy4E", date: "2026-12-20" },
-  "2": { id: "Ct2EoQAX14M", date: "2026-12-20" },
-  "4": { id: "Ycpo5MbrzI4", date: "2026-12-20" },
+  "1": { id: "lBvxI1iW7N8", date: "2026-12-21" },
+  "2": { id: "wuptQAiiVfI", date: "2026-12-21" },
+  "3": { id: "MYeH1FFBaSw", date: "2026-12-21" },
+  "4": { id: "4yR3JOxSjlM", date: "2026-12-21" },
 };
 
 const qtChannelIds: Record<string, string> = {
