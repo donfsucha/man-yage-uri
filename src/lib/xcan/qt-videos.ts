@@ -85,7 +85,7 @@ type QtReplay = { id: string; date: string };
 const verifiedQtReplays: Record<string, QtReplay[]> = {
   "1": [{ id: "RsYafE7AelU", date: "2026-11-23" }, { id: "dN9P84jUjUo", date: "2026-11-22" }],
   "2": [{ id: "Sfgr45B0wMM", date: "2026-11-23" }, { id: "5woXUBKA3Po", date: "2026-11-22" }],
-  "3": [{ id: "VEuB3QNUjuM", date: "2026-11-23" }, { id: "VpxYCqI8Ji0", date: "2026-11-21" }],
+  "3": [{ id: "mMwIvVM1K44", date: "2026-12-19" }, { id: "VEuB3QNUjuM", date: "2026-11-23" }, { id: "VpxYCqI8Ji0", date: "2026-11-21" }],
   "4": [{ id: "xgCMSUkrT6Q", date: "2026-11-23" }, { id: "CJLl-kCTXIY", date: "2026-11-22" }],
   "5": [{ id: "cF-7AJXcZ7s", date: "2026-11-23" }, { id: "UXTLRJDwPjs", date: "2026-11-20" }],
 };
