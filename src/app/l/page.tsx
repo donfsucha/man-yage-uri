@@ -5,7 +5,7 @@ import { requestVideoFullscreen } from "@/lib/xcan/fullscreen";
 import { useScreenWakeLock } from "@/lib/xcan/use-screen-wake-lock";
 
 // CGN Living Life for 2026-12-18 (KST).
-const youtubeVideoId = "XkTSZs7PzX8";
+const youtubeVideoId = "vb89Bvi0jMI";
 const playStoreUrl =
   "https://play.google.com/store/apps/details?id=com.cnanfc.xcanplayer&pcampaignid=web_share";
 
