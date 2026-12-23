@@ -50,7 +50,7 @@ jobs:
           BLOCK=re.compile(r'(const manualQtToday: Record<string, QtReplay> = \{\n)(.*?)(\n\};)',re.S)
           ENTRY=re.compile(r'  "([1-4])": \{ id: "([\w-]{11})", date: "(\d{4}-\d{2}-\d{2})" \},')
           def fetch(url):
-           request=urllib.request.Request(url,headers={"User-Agent":"Mozilla/5.0","Cache-Control":"no-cache","Accept-Language":"ko-KR,ko;q=0.9,en;q=0.7"})
+           request=urllib.request.Request(url,headers={"User-Agent":"Mozilla/5.0 (compatible; XCANLivingLifeUpdater/1.0)","Accept-Language":"ko-KR,ko;q=0.9"})
            with urllib.request.urlopen(request,timeout=22) as r:
             if r.status!=200: raise ValueError("HTTP "+str(r.status))
             return r.read().decode("utf-8",errors="replace")
@@ -79,8 +79,7 @@ jobs:
                    and detail.get("videoId")==vid and detail.get("channelId")==cid
                    and match_title(title,pattern) and not detail.get("isUpcoming") and not detail.get("isLive")
                    and duration>=120 and (not dated or title_date(title,today)==today))
-          def discover(n,today):
-           cid,pattern,dated=CHANNELS[n]
+          def feed_candidates(cid,pattern,dated,today):
            root=ET.fromstring(fetch("https://www.youtube.com/feeds/videos.xml?channel_id="+cid))
            if root.findtext("yt:channelId",namespaces=NS) not in (cid,cid[2:]):raise ValueError("feed channel mismatch")
            candidates=[]
@@ -92,11 +91,64 @@ jobs:
                 or not match_title(title,pattern) or pub is None or pub>today):continue
             if (title_date(title,today) if dated else pub)!=today:continue
             candidates.append(vid)
-           if len(candidates)!=1:raise ValueError(f"expected 1 unique same-day edition, found {len(candidates)}")
-           vid=candidates[0]
-           if not watch_valid(watch_metadata(fetch("https://www.youtube.com/watch?v="+vid)),vid,cid,pattern,dated,today):
-            raise ValueError("watch metadata rejected")
-           return vid
+           return list(dict.fromkeys(candidates))
+          def channel_candidates(html,cid,pattern,dated,today):
+           m=re.search(r'(?:var\s+)?ytInitialData\s*=\s*|window\["ytInitialData"\]\s*=\s*',html)
+           if not m:raise ValueError("channel metadata missing")
+           data=json.JSONDecoder().raw_decode(html[m.end():].lstrip())[0]
+           if data.get("metadata",{}).get("channelMetadataRenderer",{}).get("externalId")!=cid:raise ValueError("channel mismatch")
+           candidates={}
+           def add(vid,title):
+            if (isinstance(vid,str) and re.fullmatch(r"[\w-]{11}",vid) and isinstance(title,str)
+                and match_title(title,pattern) and (not dated or title_date(title,today)==today)):
+             candidates[vid]=title
+           def walk(v):
+            if isinstance(v,dict):
+             x=v.get("videoRenderer")
+             if isinstance(x,dict) and not x.get("upcomingEventData"):
+              t=x.get("title",{});add(x.get("videoId"),t.get("simpleText") or "".join(z.get("text","") for z in t.get("runs",[])))
+             x=v.get("lockupViewModel")
+             if isinstance(x,dict) and x.get("contentType")=="LOCKUP_CONTENT_TYPE_VIDEO":
+              add(x.get("contentId"),x.get("metadata",{}).get("lockupMetadataViewModel",{}).get("title",{}).get("content"))
+             for x in v.values():walk(x)
+            elif isinstance(v,list):
+             for x in v:walk(x)
+           walk(data)
+           # For undated series, only recent matching entries from the official video list are relevant.
+           return list(candidates) if dated else list(candidates)[:4]
+          def get_watch(vid):
+           for i in range(3):
+            try:return watch_metadata(fetch("https://www.youtube.com/watch?v="+vid))
+            except Exception:
+             if i==2:raise
+             time.sleep(2**i)
+          def watch_published(data):
+           pub=data.get("microformat",{}).get("playerMicroformatRenderer",{}).get("publishDate")
+           if not isinstance(pub,str) or not re.search(r"(?:Z|[+-]\d\d:\d\d)$",pub):return None
+           return published_date(pub)
+          def discover(n,today):
+           cid,pattern,dated=CHANNELS[n]
+           errors=[]
+           for method in ("rss","channel"):
+            try:
+             if method=="rss":candidates=feed_candidates(cid,pattern,dated,today)
+             else:candidates=channel_candidates(fetch("https://www.youtube.com/channel/"+cid+"/videos"),cid,pattern,dated,today)
+             valid=[]
+             for vid in candidates:
+              data=get_watch(vid)
+              pub=watch_published(data)
+              if method=="channel" and not dated:
+               if pub is None:raise ValueError("undated series missing exact publish timezone")
+               if pub!=today:continue
+              if pub is not None and pub>today:continue
+              if watch_valid(data,vid,cid,pattern,dated,today):valid.append(vid)
+             if len(valid)!=1:raise ValueError(f"expected 1 verified same-day edition, found {len(valid)}")
+             print(json.dumps({"channel":n,"method":method,"verified_id":valid[0]},ensure_ascii=False))
+             return valid[0]
+            except Exception as e:
+             errors.append(f"{method}: {type(e).__name__}: {str(e)[:140]}")
+             print(json.dumps({"channel":n,"method":method,"error":errors[-1]},ensure_ascii=False))
+           raise ValueError(" | ".join(errors))
           def route_id(n):
            html=fetch("https://ifwe.cnanfc.com/l/"+n)
            values=set(re.findall(r'\\"videoId\\":\\"([\w-]{11})\\"',html))
@@ -147,7 +199,14 @@ jobs:
            except ValueError:pass
            try:patch(fixture.replace('"4":','"6":'),{"1":"gWYu6WrHavU"},today);raise AssertionError("unexpected row accepted")
            except ValueError:pass
-           print("14 independent safety assertions passed.")
+           fixture_data={"metadata":{"channelMetadataRenderer":{"externalId":CHANNELS["1"][0]}},"items":[{"lockupViewModel":{"contentType":"LOCKUP_CONTENT_TYPE_VIDEO","contentId":"gWYu6WrHavU","metadata":{"lockupMetadataViewModel":{"title":{"content":"2026년 12월 23일 매일성경"}}}}},{"lockupViewModel":{"contentType":"LOCKUP_CONTENT_TYPE_VIDEO","contentId":"5-JXxXOxM6E","metadata":{"lockupMetadataViewModel":{"title":{"content":"2026년 12월 24일 매일성경"}}}}}]}
+           html="var ytInitialData="+json.dumps(fixture_data)
+           assert channel_candidates(html,*CHANNELS["1"],today)==["gWYu6WrHavU"]
+           try:channel_candidates(html,"wrong",*CHANNELS["1"][1:],today);raise AssertionError("wrong channel accepted")
+           except ValueError:pass
+           assert watch_published({"microformat":{"playerMicroformatRenderer":{"publishDate":"2026-12-22T13:00:21-08:00"}}})==today
+           assert watch_published({"microformat":{"playerMicroformatRenderer":{"publishDate":"2026-12-23"}}}) is None
+           print("18 independent safety assertions passed.")
           def verify():
            expected=json.loads(Path(os.environ.get("RUNNER_TEMP","/tmp")+"/qt-recovery-expected.json").read_text())
            if expected["date"]!=str(dt.datetime.now(KST).date()):raise ValueError("date rolled over")
