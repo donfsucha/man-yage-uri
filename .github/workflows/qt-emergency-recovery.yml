@@ -1,0 +1,226 @@
+name: QT independent emergency recovery
+
+on:
+  schedule:
+    # KST 06:25, 07:25, 08:45, 12:05, 16:15. No changes when live IDs already match.
+    - cron: '25 21 * * *'
+    - cron: '25 22 * * *'
+    - cron: '45 23 * * *'
+    - cron: '5 3 * * *'
+    - cron: '15 7 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/qt-emergency-recovery.yml]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: xcan-qt-emergency-recovery
+  cancel-in-progress: false
+
+jobs:
+  recover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Materialize independent recovery script
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/qt-recovery.py" <<'PYTHON_EOF'
+          import concurrent.futures as cf
+          import datetime as dt
+          import json, os, re, sys, time, unicodedata, urllib.request, xml.etree.ElementTree as ET
+          from pathlib import Path
+          from zoneinfo import ZoneInfo
+          
+          KST=ZoneInfo("Asia/Seoul")
+          CHANNELS={
+           "1":("UCroCQn7T3UZsE8N5oyaIP1w",r"매일\s*성경",True),
+           "2":("UCrW6Fzvzy-XKuWbc5qgi-VA",r"오늘의\s*양식",True),
+           "3":("UCARPvkMDoPEECp3hMU1eXwQ",r"날마다\s*기막힌\s*새벽\s*#\s*\d+",False),
+           "4":("UCjHPrYoxZnPlYohdMQYEL7A",r"매일의\s*묵상",True),
+          }
+          NS={"a":"http://www.w3.org/2005/Atom","yt":"http://www.youtube.com/xml/schemas/2015"}
+          SOURCE=Path("src/lib/xcan/qt-videos.ts")
+          BLOCK=re.compile(r'(const manualQtToday: Record<string, QtReplay> = \{\n)(.*?)(\n\};)',re.S)
+          ENTRY=re.compile(r'  "([1-4])": \{ id: "([\w-]{11})", date: "(\d{4}-\d{2}-\d{2})" \},')
+          def fetch(url):
+           request=urllib.request.Request(url,headers={"User-Agent":"Mozilla/5.0","Cache-Control":"no-cache","Accept-Language":"ko-KR,ko;q=0.9,en;q=0.7"})
+           with urllib.request.urlopen(request,timeout=22) as r:
+            if r.status!=200: raise ValueError("HTTP "+str(r.status))
+            return r.read().decode("utf-8",errors="replace")
+          def match_title(title,pattern):
+           title=unicodedata.normalize("NFC",title)
+           return bool(re.search(pattern,title) and not re.search(r"shorts|쇼츠|수어통역",title,re.I))
+          def title_date(title,today):
+           m=re.search(r"(?:(\d{4})\s*년\s*)?(\d{1,2})\s*월\s*(\d{1,2})\s*일",title)
+           if not m:return None
+           try:return dt.date(int(m[1] or today.year),int(m[2]),int(m[3]))
+           except ValueError:return None
+          def published_date(value):
+           try:return dt.datetime.fromisoformat(value.replace("Z","+00:00")).astimezone(KST).date()
+           except (ValueError,AttributeError):return None
+          def watch_metadata(html):
+           m=re.search(r"\bytInitialPlayerResponse\s*=\s*",html)
+           if not m:raise ValueError("watch metadata not found")
+           return json.JSONDecoder().raw_decode(html[m.end():].lstrip())[0]
+          def watch_valid(data,vid,cid,pattern,dated,today):
+           status=data.get("playabilityStatus",{})
+           detail=data.get("videoDetails",{})
+           title=unicodedata.normalize("NFC",detail.get("title",""))
+           try: duration=int(detail.get("lengthSeconds","0"))
+           except (ValueError,TypeError):return False
+           return (status.get("status")=="OK" and status.get("playableInEmbed") is True
+                   and detail.get("videoId")==vid and detail.get("channelId")==cid
+                   and match_title(title,pattern) and not detail.get("isUpcoming") and not detail.get("isLive")
+                   and duration>=120 and (not dated or title_date(title,today)==today))
+          def discover(n,today):
+           cid,pattern,dated=CHANNELS[n]
+           root=ET.fromstring(fetch("https://www.youtube.com/feeds/videos.xml?channel_id="+cid))
+           if root.findtext("yt:channelId",namespaces=NS) not in (cid,cid[2:]):raise ValueError("feed channel mismatch")
+           candidates=[]
+           for e in root.findall("a:entry",NS):
+            vid=e.findtext("yt:videoId",namespaces=NS) or ""
+            title=unicodedata.normalize("NFC",e.findtext("a:title",namespaces=NS) or "")
+            pub=published_date(e.findtext("a:published",namespaces=NS))
+            if (not re.fullmatch(r"[\w-]{11}",vid) or e.findtext("yt:channelId",namespaces=NS)!=cid
+                or not match_title(title,pattern) or pub is None or pub>today):continue
+            if (title_date(title,today) if dated else pub)!=today:continue
+            candidates.append(vid)
+           if len(candidates)!=1:raise ValueError(f"expected 1 unique same-day edition, found {len(candidates)}")
+           vid=candidates[0]
+           if not watch_valid(watch_metadata(fetch("https://www.youtube.com/watch?v="+vid)),vid,cid,pattern,dated,today):
+            raise ValueError("watch metadata rejected")
+           return vid
+          def route_id(n):
+           html=fetch("https://ifwe.cnanfc.com/l/"+n)
+           values=set(re.findall(r'\\"videoId\\":\\"([\w-]{11})\\"',html))
+           if not values and "영상을 확인할 수 없습니다" in html:return None
+           if len(values)!=1:raise ValueError("unique player ID missing")
+           return values.pop()
+          def gather(fn,keys):
+           result={};errors={}
+           with cf.ThreadPoolExecutor(max_workers=4) as ex:
+            futures={ex.submit(fn,k):k for k in keys}
+            for fut in cf.as_completed(futures):
+             k=futures[fut]
+             try:result[k]=fut.result()
+             except Exception as e:errors[k]=f"{type(e).__name__}: {str(e)[:180]}"
+           return result,errors
+          def patch(source,need,today):
+           matches=list(BLOCK.finditer(source))
+           if len(matches)!=1:raise ValueError("emergency block unexpectedly changed")
+           m=matches[0]; lines=m[2].splitlines()
+           if len(lines)!=4 or any(not ENTRY.fullmatch(line) for line in lines):raise ValueError("emergency rows unexpectedly changed")
+           rows={ENTRY.fullmatch(line)[1]:line for line in lines}
+           if set(rows)!=set(CHANNELS):raise ValueError("emergency row count mismatch")
+           for n,vid in need.items():
+            if n not in CHANNELS or not re.fullmatch(r"[\w-]{11}",vid):raise ValueError("unsafe link")
+            rows[n]=f'  "{n}": {{ id: "{vid}", date: "{today}" }},'
+           body="\n".join(rows[k] for k in CHANNELS)
+           new=source[:m.start(2)]+body+source[m.end(2):]
+           return new
+          def selftest():
+           today=dt.date(2026,12,23)
+           assert title_date("2026년 12월 23일",today)==today
+           assert title_date("12월 24일",today)!=today
+           assert title_date("2월 30일",today) is None
+           assert published_date("2026-12-22T21:00:21+00:00")==today
+           assert match_title("[날마다 기막힌 새벽 #2353]",CHANNELS["3"][1])
+           assert not match_title("날마다 기막힌 새벽 shorts #262",CHANNELS["3"][1])
+           d={"playabilityStatus":{"status":"OK","playableInEmbed":True},"videoDetails":{"videoId":"gWYu6WrHavU","channelId":CHANNELS["1"][0],"title":"2026년 12월 23일 매일성경","lengthSeconds":"600"}}
+           assert watch_valid(d,"gWYu6WrHavU",*CHANNELS["1"],today)
+           assert not watch_valid(d,"5-JXxXOxM6E",*CHANNELS["1"],today)
+           d["playabilityStatus"]["playableInEmbed"]=False
+           assert not watch_valid(d,"gWYu6WrHavU",*CHANNELS["1"],today)
+           fixture='// preserve\nconst manualQtToday: Record<string, QtReplay> = {\n'+ '\n'.join(f'  "{n}": {{ id: "aaaaaaaaaaa", date: "2026-12-22" }},' for n in CHANNELS)+'\n};\n// preserve 5\n'
+           changed=patch(fixture,{"1":"gWYu6WrHavU"},today)
+           assert changed.count('2026-12-23')==1 and changed.count('2026-12-22')==3
+           assert changed.endswith("// preserve 5\n") and changed.startswith("// preserve\n")
+           assert patch(changed,{"1":"gWYu6WrHavU"},today)==changed
+           try:patch(changed,{"5":"gWYu6WrHavU"},today);raise AssertionError("5 accepted")
+           except ValueError:pass
+           try:patch(fixture.replace('"4":','"6":'),{"1":"gWYu6WrHavU"},today);raise AssertionError("unexpected row accepted")
+           except ValueError:pass
+           print("14 independent safety assertions passed.")
+          def verify():
+           expected=json.loads(Path(os.environ.get("RUNNER_TEMP","/tmp")+"/qt-recovery-expected.json").read_text())
+           if expected["date"]!=str(dt.datetime.now(KST).date()):raise ValueError("date rolled over")
+           targets=expected["expected"]
+           if not targets:raise ValueError("no verified source today")
+           for attempt in range(7):
+            actual,errors=gather(route_id,targets)
+            mismatches={n:{"expected":v,"actual":actual.get(n),"error":errors.get(n)} for n,v in targets.items() if actual.get(n)!=v}
+            print(json.dumps({"attempt":attempt+1,"mismatches":mismatches},ensure_ascii=False))
+            if not mismatches:
+             if expected["errors"] or expected["route_errors"]:
+              raise ValueError("partial verification: see source/route errors in recovery log")
+             print("All four operating player IDs verified.")
+             return
+            if attempt<6:time.sleep(30)
+           raise ValueError("production did not reflect verified links")
+          def run():
+           selftest()
+           if "--verify" in sys.argv:return verify()
+           if "--self-test" in sys.argv:return
+           today=dt.datetime.now(KST).date()
+           result,err=gather(lambda n:discover(n,today),CHANNELS)
+           current,route_errors=gather(route_id,CHANNELS)
+           print(json.dumps({"KST":str(today),"verified":result,"source_errors":err,"operating":current,"route_errors":route_errors},ensure_ascii=False))
+           # No write if production cannot be read: a network failure alone is not a stale link.
+           need={n:vid for n,vid in result.items() if n in current and current[n]!=vid}
+           Path(os.environ.get("RUNNER_TEMP","/tmp")+"/qt-recovery-expected.json").write_text(json.dumps({"date":str(today),"expected":result,"errors":err,"route_errors":route_errors}))
+           if not need:
+            print("No verified replacement required.")
+            return
+           old=SOURCE.read_text();new=patch(old,need,today)
+           if new==old:
+            print("Repository already has selected IDs; checking deployment without another commit.")
+           if "--apply" in sys.argv:
+            if dt.datetime.now(KST).date()!=today:raise ValueError("date rolled over, no write")
+            SOURCE.write_text(new)
+           print(json.dumps({"replace":need,"would_change":new!=old,"applied":"--apply" in sys.argv},ensure_ascii=False))
+          if __name__=="__main__":run()
+          PYTHON_EOF
+          python3 "$RUNNER_TEMP/qt-recovery.py" --self-test
+      - name: Verify official source and production before editing
+        run: python3 "$RUNNER_TEMP/qt-recovery.py" --apply
+      - name: Restrict modified path
+        id: changed
+        shell: bash
+        run: |
+          if git diff --quiet; then
+            echo "value=false" >> "$GITHUB_OUTPUT"
+          else
+            test "$(git diff --name-only)" = "src/lib/xcan/qt-videos.ts"
+            git diff --check
+            git diff -- src/lib/xcan/qt-videos.ts
+            echo "value=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@v4
+        if: steps.changed.outputs.value == 'true'
+        with:
+          node-version: 22
+          cache: npm
+      - name: Test and build verified change
+        if: steps.changed.outputs.value == 'true'
+        run: |
+          npm ci
+          npx vitest run src/lib/xcan/qt-videos.test.ts src/app/l/
+          npm run build
+      - name: Commit only verified emergency links
+        if: steps.changed.outputs.value == 'true'
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add src/lib/xcan/qt-videos.ts
+          git commit -m "Recover verified QT videos for $(TZ=Asia/Seoul date +%F)"
+          git push
+      - name: Verify production IDs
+        run: python3 "$RUNNER_TEMP/qt-recovery.py" --verify
