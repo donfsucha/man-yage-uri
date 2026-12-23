@@ -189,8 +189,20 @@ function disableYoutubeCaptions(player: YouTubePlayer | null) {
   player?.unloadModule?.("captions");
 }
 
+function enterBibleFullscreen() {
+  if (window.AndroidBot?.requestLandscapeFullscreen) {
+    // Keep the native app's existing fullscreen and orientation behavior.
+    requestVideoFullscreen("xcan-player-shell");
+    return;
+  }
+
+  const activeFullscreen = document.fullscreenElement ??
+    (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement;
+  if (!activeFullscreen) requestVideoFullscreen("xcan-player-shell");
+}
+
 function playCurrentVideo(player: YouTubePlayer | null) {
-  requestVideoFullscreen("xcan-player-shell");
+  enterBibleFullscreen();
   if (typeof player?.playVideo === "function") {
     applyYoutubePlaybackRate(player);
     disableYoutubeCaptions(player);
@@ -381,7 +393,7 @@ export default function BibleWebStartPage() {
 
     setProgress(nextProgress);
     planOpenRef.current = false;
-    requestVideoFullscreen("xcan-player-shell");
+    enterBibleFullscreen();
     setIsPlaying(true);
     setIsPlanOpen(false);
     setOpenGroupKey(findGroupKeyForIndex(safeIndex));
@@ -439,7 +451,9 @@ export default function BibleWebStartPage() {
             if (event.data !== window.YT?.PlayerState.PLAYING && event.data !== window.YT?.PlayerState.ENDED) chapterProgressRef.current?.resetSample();
             if (event.data === window.YT?.PlayerState.PLAYING) {
               if (planOpenRef.current) return;
-              requestVideoFullscreen("xcan-player-shell");
+              // Browser fullscreen belongs to the user's click, not repeated
+              // PLAYING events after buffering, resuming, or changing episodes.
+              if (window.AndroidBot?.requestLandscapeFullscreen) enterBibleFullscreen();
               applyYoutubePlaybackRate(event.target);
               disableYoutubeCaptions(event.target);
               setIsPlaying(true);
