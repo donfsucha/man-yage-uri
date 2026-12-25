@@ -12,6 +12,12 @@ export const qtChannels: Record<string, QtChannel> = {
 
 type Candidate = { id: string; title: string; details: string };
 
+// The CBS main series excludes the separately scheduled follow-up and sign-language editions.
+function isMainQtTitle(channel: QtChannel, title: string): boolean {
+  return channel.pattern.test(title) &&
+    (channel.name !== qtChannels["5"].name || !/새롭게\s*그\s*후|수어\s*(?:통역|방송|판)|후속편/u.test(title));
+}
+
 function extractCandidates(data: unknown): Candidate[] {
   const found: Candidate[] = [];
   function visit(node: unknown) {
@@ -64,7 +70,7 @@ export function findQtVideoCandidates(html: string, channel: QtChannel, now = ne
   try {
     const candidates = extractCandidates(data).filter((video) => {
       const title = video.title.normalize("NFC");
-      return /^[\w-]{11}$/.test(video.id) && channel.pattern.test(title) &&
+      return /^[\w-]{11}$/.test(video.id) && isMainQtTitle(channel, title) &&
         !/(shorts|쇼츠)/i.test(title) && !/(members.only|members_only|회원\s*전용|upcoming|scheduled|예정)/i.test(video.details) &&
         /(?:ago|전|streamed|실시간)/i.test(video.details);
     });
@@ -87,7 +93,7 @@ const verifiedQtReplays: Record<string, QtReplay[]> = {
   "2": [{ id: "wuptQAiiVfI", date: "2026-12-21" }, { id: "Sfgr45B0wMM", date: "2026-11-23" }, { id: "5woXUBKA3Po", date: "2026-11-22" }],
   "3": [{ id: "MYeH1FFBaSw", date: "2026-12-21" }, { id: "mMwIvVM1K44", date: "2026-12-19" }, { id: "VEuB3QNUjuM", date: "2026-11-23" }, { id: "VpxYCqI8Ji0", date: "2026-11-21" }],
   "4": [{ id: "4yR3JOxSjlM", date: "2026-12-21" }, { id: "xgCMSUkrT6Q", date: "2026-11-23" }, { id: "CJLl-kCTXIY", date: "2026-11-22" }],
-  "5": [{ id: "cF-7AJXcZ7s", date: "2026-11-23" }, { id: "UXTLRJDwPjs", date: "2026-11-20" }],
+  "5": [{ id: "RXC6HhUwXwI", date: "2026-12-23" }, { id: "cF-7AJXcZ7s", date: "2026-11-23" }, { id: "UXTLRJDwPjs", date: "2026-11-20" }],
 };
 
 // Same-day emergency fallback; do not advertise it as tomorrow's selection.
@@ -126,14 +132,19 @@ function parseVerifiedQtWatch(html: string, content: string, id: string): { titl
     const data = payload as {
       playabilityStatus?: { status?: string; playableInEmbed?: boolean };
       videoDetails?: { videoId?: string; channelId?: string; title?: string; lengthSeconds?: string; isUpcoming?: boolean; isLive?: boolean };
-      microformat?: { playerMicroformatRenderer?: { publishDate?: string; uploadDate?: string } };
+      microformat?: { playerMicroformatRenderer?: {
+        publishDate?: string; uploadDate?: string; canonicalUrl?: string; isShortsEligible?: boolean;
+      } };
     };
     const metadata = data.microformat?.playerMicroformatRenderer;
+    // Titles can omit "Shorts". A short runtime alone does not identify the format.
+    if (metadata?.canonicalUrl?.includes("/shorts/") ||
+        (!metadata?.canonicalUrl && metadata?.isShortsEligible === true)) return null;
     const details = data.videoDetails;
     const title = details?.title?.normalize("NFC");
     if (data.playabilityStatus?.status !== "OK" || data.playabilityStatus.playableInEmbed !== true ||
         details?.videoId !== id || details.channelId !== qtChannelIds[content] ||
-        !title || !qtChannels[content].pattern.test(title) || /shorts|쇼츠/i.test(title) ||
+        !title || !isMainQtTitle(qtChannels[content], title) || /shorts|쇼츠/i.test(title) ||
         details.isUpcoming || details.isLive || !/^\d+$/.test(details.lengthSeconds ?? "") || Number(details.lengthSeconds) <= 0) return null;
     const published = metadata?.publishDate;
     if (!published) return { title, published: null };
@@ -157,9 +168,11 @@ export function qtFeedUrl(content: string): string {
 function findQtFeedCandidates(xml: string, channel: QtChannel): Candidate[] {
   const results: Candidate[] = [];
   for (const [entry] of xml.matchAll(/<entry\b[\s\S]*?<\/entry>/g)) {
+    // Remove Shorts before they consume the three RSS verification slots.
+    if (/<link\b[^>]*\bhref\s*=\s*["'][^"']*\/shorts\//i.test(entry)) continue;
     const id = entry.match(/<yt:videoId>([\w-]{11})<\/yt:videoId>/)?.[1];
     const title = entry.match(/<title>([\s\S]*?)<\/title>/)?.[1].normalize("NFC") ?? "";
-    if (id && channel.pattern.test(title) && !/shorts|쇼츠/i.test(title)) results.push({ id, title, details: "" });
+    if (id && isMainQtTitle(channel, title) && !/shorts|쇼츠/i.test(title)) results.push({ id, title, details: "" });
   }
   return results;
 }

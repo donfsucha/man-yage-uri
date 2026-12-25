@@ -107,3 +107,76 @@ describe("QT listing and RSS candidates require verified watch content", () => {
     expect(await resolveQtPlayback("4", "", rss(id, title), time, async () => "")).toBeNull();
   });
 });
+
+describe("새롭게하소서 · episodes and Shorts without a title label", () => {
+  const now = new Date("2026-12-24T23:10:00Z");
+  const short = "K0KyMgO2YCQ";
+  const episode = "RXC6HhUwXwI";
+  const title = "간증 | 새롭게하소서";
+  const entry = (id: string, path: string) =>
+    `<entry><yt:videoId>${id}</yt:videoId><title>${title}</title><link rel="alternate" href="https://www.youtube.com/${path}"/></entry>`;
+  const watch = (id: string, fields: { canonicalUrl?: string; isShortsEligible?: boolean } = {}) => {
+    const publishDate = id === short ? "2026-12-23T15:00:03-08:00" : "2026-12-22T15:00:35-08:00";
+    return `<script>var ytInitialPlayerResponse = ${JSON.stringify({
+      playabilityStatus: { status: "OK", playableInEmbed: true },
+      videoDetails: { videoId: id, channelId: "UCqCqf21juyyL_8peGs2CWGg", title, lengthSeconds: id === short ? "67" : "7082" },
+      microformat: { playerMicroformatRenderer: { publishDate, ...fields } },
+    })};</script>`;
+  };
+
+  it("prefers the listed episode when a newer unlabelled Short appears in RSS", async () => {
+    const feed = entry(short, "shorts/" + short) + entry(episode, "watch?v=" + episode);
+    const found = await resolveQtPlayback("5", page([v(episode, title)]), feed, now, async url => {
+      const id = url.slice(-11);
+      return watch(id, { canonicalUrl: "https://www.youtube.com/" + (id === short ? "shorts/" : "watch?v=") + id, isShortsEligible: id === short });
+    });
+    expect(found).toEqual({ id: episode, date: "2026-12-23" });
+  });
+
+  it("filters feed Shorts before the three-candidate limit without fetching them", async () => {
+    const feed = [short, "0jcYouoYEh4", "1gv7noyZhFI"].map(id => entry(id, "shorts/" + id)).join("") + entry(episode, "watch?v=" + episode);
+    const calls: string[] = [];
+    const found = await resolveQtPlayback("5", "", feed, now, async url => {
+      calls.push(url.slice(-11));
+      return watch(url.slice(-11));
+    });
+    expect(calls).toEqual([episode]);
+    expect(found?.id).toBe(episode);
+  });
+
+  it("rejects a Shorts canonical URL even without an eligibility flag", () => {
+    expect(parseQtWatchDate(watch(short, { canonicalUrl: "https://www.youtube.com/shorts/" + short }), "5", short)).toBeNull();
+  });
+
+  it("rejects a Shorts flag if the canonical URL is missing", () => {
+    expect(parseQtWatchDate(watch(short, { isShortsEligible: true }), "5", short)).toBeNull();
+  });
+
+  it("keeps a regular upload with a short runtime", () => {
+    expect(parseQtWatchDate(watch(short, { isShortsEligible: false, canonicalUrl: "https://www.youtube.com/watch?v=" + short }), "5", short)).toBe("2026-12-24");
+  });
+
+  it("excludes CBS follow-up and sign-language editions before ranking", async () => {
+    const after = "T8gSOWmp0e8";
+    const signed = "wWYxLFhPo64";
+    const followUp = "[새롭게 그 후] 성경 바람잡이 | 새롭게하소서";
+    const sign = "안미향 사모 | 김현숙 수어통역사 | 새롭게하소서";
+    const html = page([v(after, followUp), v(signed, sign), v(episode, title)]);
+    const feed = entry(after, "watch?v=" + after).replace(title, followUp) +
+      entry(signed, "watch?v=" + signed).replace(title, sign) + entry(episode, "watch?v=" + episode);
+    const calls: string[] = [];
+    const chosen = await resolveQtPlayback("5", html, feed, now, async url => {
+      calls.push(url.slice(-11));
+      return watch(url.slice(-11));
+    });
+    expect(calls).toEqual([episode]);
+    expect(chosen?.id).toBe(episode);
+    expect(parseQtWatchDate(watch(after).replace(title, followUp), "5", after)).toBeNull();
+    expect(parseQtWatchDate(watch(signed).replace(title, sign), "5", signed)).toBeNull();
+  });
+
+  it("uses the verified full episode if both sources are unavailable", () => {
+    expect(verifiedQtReplay("5", now)).toEqual({ id: episode, date: "2026-12-23" });
+    expect(verifiedQtReplay("5", new Date("2026-12-21T23:10:00Z"))?.id).toBe("cF-7AJXcZ7s");
+  });
+});
