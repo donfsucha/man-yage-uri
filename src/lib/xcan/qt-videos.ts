@@ -141,6 +141,11 @@ function parseVerifiedQtWatch(html: string, content: string, id: string): { titl
     if (metadata?.canonicalUrl?.includes("/shorts/") ||
         (!metadata?.canonicalUrl && metadata?.isShortsEligible === true)) return null;
     const details = data.videoDetails;
+    // CBS main episodes are long-form; even a regular watch URL can be a teaser.
+    // Keep this conservative ten-minute gate isolated to /l/5. When metadata
+    // is incomplete, the verified full-episode replay remains the fallback.
+    if (content === "5" && (metadata?.isShortsEligible === true ||
+        !/^\d+$/.test(details?.lengthSeconds ?? "") || Number(details?.lengthSeconds) < 600)) return null;
     const title = details?.title?.normalize("NFC");
     if (data.playabilityStatus?.status !== "OK" || data.playabilityStatus.playableInEmbed !== true ||
         details?.videoId !== id || details.channelId !== qtChannelIds[content] ||
@@ -165,6 +170,16 @@ export function qtFeedUrl(content: string): string {
   return `https://www.youtube.com/feeds/videos.xml?channel_id=${qtChannelIds[content]}`;
 }
 
+function findQtFeedShortIds(xml: string): Set<string> {
+  const ids = new Set<string>();
+  for (const [entry] of xml.matchAll(/<entry\b[\s\S]*?<\/entry>/g)) {
+    if (!/<link\b[^>]*\bhref\s*=\s*["'][^"']*\/shorts\//i.test(entry)) continue;
+    const id = entry.match(/<yt:videoId>([\w-]{11})<\/yt:videoId>/)?.[1];
+    if (id) ids.add(id);
+  }
+  return ids;
+}
+
 function findQtFeedCandidates(xml: string, channel: QtChannel): Candidate[] {
   const results: Candidate[] = [];
   for (const [entry] of xml.matchAll(/<entry\b[\s\S]*?<\/entry>/g)) {
@@ -181,8 +196,13 @@ function findQtFeedCandidates(xml: string, channel: QtChannel): Candidate[] {
 export async function resolveQtPlayback(content: string, list: string, feed: string, now: Date, fetchWatch = getYouTubeText): Promise<QtReplay | null> {
   if (!Object.prototype.hasOwnProperty.call(qtChannelIds, content)) return null;
   const channel = qtChannels[content];
-  const listed = findQtVideoCandidates(list, channel, now).slice(0, 3);
-  const fed = findQtFeedCandidates(feed, channel).filter(({ title }) => !channel.dated || datedScore(title, now) !== null).slice(0, 3);
+  // The same official-feed Short can appear in the independent channel list.
+  // Reject known Short IDs across both paths before consuming watch slots.
+  const knownShortIds = content === "5" ? findQtFeedShortIds(feed) : new Set<string>();
+  const listed = findQtVideoCandidates(list, channel, now)
+    .filter(({ id }) => !knownShortIds.has(id)).slice(0, 3);
+  const fed = findQtFeedCandidates(feed, channel)
+    .filter(({ id, title }) => !knownShortIds.has(id) && (!channel.dated || datedScore(title, now) !== null)).slice(0, 3);
   const ids = [...new Set([...listed, ...fed].map(({ id }) => id))];
   const results = await Promise.all(ids.map(async (id): Promise<QtReplay | null> => {
     try {

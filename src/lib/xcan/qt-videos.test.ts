@@ -152,8 +152,42 @@ describe("새롭게하소서 · episodes and Shorts without a title label", () =
     expect(parseQtWatchDate(watch(short, { isShortsEligible: true }), "5", short)).toBeNull();
   });
 
-  it("keeps a regular upload with a short runtime", () => {
-    expect(parseQtWatchDate(watch(short, { isShortsEligible: false, canonicalUrl: "https://www.youtube.com/watch?v=" + short }), "5", short)).toBe("2026-12-24");
+  it("rejects short CBS main-series candidates even if watch metadata resembles a regular upload", () => {
+    const id = "0jcYouoYEh4";
+    const candidate = watch(short).replaceAll(short, id).replace('"lengthSeconds":"67"', '"lengthSeconds":"81"');
+    expect(parseQtWatchDate(candidate, "5", id)).toBeNull();
+    expect(parseQtWatchDate(watch(short, {
+      isShortsEligible: false, canonicalUrl: "https://www.youtube.com/watch?v=" + short
+    }), "5", short)).toBeNull();
+    expect(parseQtWatchDate(watch(short, {
+      isShortsEligible: true, canonicalUrl: "https://www.youtube.com/watch?v=" + short
+    }), "5", short)).toBeNull();
+    // A normal-format teaser may exceed the platform Shorts limit but still not be a full episode.
+    expect(parseQtWatchDate(watch(short).replace('"lengthSeconds":"67"', '"lengthSeconds":"359"'), "5", short)).toBeNull();
+    expect(parseQtWatchDate(watch(episode), "5", episode)).toBe("2026-12-23");
+  });
+
+  it("never reintroduces official feed Shorts via the independent listing candidate path", async () => {
+    const shorts = ["0jcYouoYEh4", "1gv7noyZhFI", short];
+    const feed = shorts.map(id => entry(id, "shorts/" + id)).join("") + entry(episode, "watch?v=" + episode);
+    const list = page([...shorts.map(id => v(id, title)), v(episode, title)]);
+    const calls: string[] = [];
+    const found = await resolveQtPlayback("5", list, feed, now, async url => {
+      const id = url.slice(-11);
+      calls.push(id);
+      if (id === episode) return watch(id);
+      // Degraded metadata: a known Short now resembles a full watch upload.
+      return watch(short).replaceAll(short, id).replace('"lengthSeconds":"67"', '"lengthSeconds":"7082"');
+    });
+    expect(calls).toEqual([episode]);
+    expect(found).toEqual({ id: episode, date: "2026-12-23" });
+  });
+
+  it("does not apply the CBS-specific minimum to a different daily series", () => {
+    const id = "XIs-jx98W-w";
+    const daily = watch(short).replaceAll(short, id).replace("UCqCqf21juyyL_8peGs2CWGg", "UCroCQn7T3UZsE8N5oyaIP1w")
+      .replace(title, "2026년 12월 25일 매일성경").replace('"lengthSeconds":"67"', '"lengthSeconds":"81"');
+    expect(parseQtWatchDate(daily, "1", id)).toBe("2026-12-24");
   });
 
   it("excludes CBS follow-up and sign-language editions before ranking", async () => {
