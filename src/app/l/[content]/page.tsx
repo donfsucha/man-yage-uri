@@ -18,13 +18,30 @@ const lookupQtVideo = unstable_cache(async (content: string) => {
   return { matched, checkedAt: now.getTime() };
 }, ["xcan-qt-lookup-v2"], { revalidate: playbackRevalidationSeconds });
 
+// CBS main-episode validation changed; never reuse a legacy /5 cache result
+// that was produced before Shorts and teaser rejection. Other channels keep
+// their existing namespace, callbacks and revalidation behavior.
+const cbsMainCachePolicy = "cbs-main-v3";
+const lookupCbsMainVideo = unstable_cache(async () => {
+  const content = "5";
+  const channel = qtChannels[content];
+  const now = new Date();
+  const [list, feed] = await Promise.all([getYouTubeText(channel.url), getYouTubeText(qtFeedUrl(content))]);
+  const matched = await resolveQtPlayback(content, list, feed, now);
+  if (!matched || !isRecentReplay(matched.date, qtKoreaDate(now))) {
+    throw new Error("No eligible CBS main episode found");
+  }
+  return { matched, checkedAt: now.getTime(), policy: cbsMainCachePolicy };
+}, ["xcan-qt-cbs-main-v3"], { revalidate: playbackRevalidationSeconds });
+
 export default async function QtVideoPage({ params }: { params: Promise<{ content: string }> }) {
   const { content } = await params;
   if (!Object.prototype.hasOwnProperty.call(qtChannels, content)) notFound();
   const channel = qtChannels[content];
   const now = new Date();
   const today = qtKoreaDate(now);
-  const cached = await lookupQtVideo(content).catch(() => null);
+  const result = await (content === "5" ? lookupCbsMainVideo() : lookupQtVideo(content)).catch(() => null);
+  const cached = content !== "5" || (result && "policy" in result && result.policy === cbsMainCachePolicy) ? result : null;
   const latest = cached?.matched && isRecentReplay(cached.matched.date, today) ? cached.matched : null;
   const known = verifiedQtReplay(content, now);
   const seed = known && isRecentReplay(known.date, today) ? known : null;
