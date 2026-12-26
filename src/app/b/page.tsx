@@ -65,6 +65,7 @@ declare global {
           events: {
             onReady: (event: { target: YouTubePlayer }) => void;
             onStateChange: (event: { data: number; target: YouTubePlayer }) => void;
+            onError?: (event: { data: number; target: YouTubePlayer }) => void;
           };
         },
       ) => YouTubePlayer;
@@ -77,6 +78,8 @@ declare global {
     androidSpeed?: number;
     xcanSetPlaybackRate?: (rate: number) => void;
     xcanOpenReadingPlan?: () => void;
+    // 앱(WebView)이 자동 재생을 밀어주는 시도 횟수. 영상이 바뀌면 0으로 되돌린다.
+    xcanAutoPlayAttempts?: number;
   }
 }
 
@@ -189,6 +192,23 @@ function disableYoutubeCaptions(player: YouTubePlayer | null) {
   player?.unloadModule?.("captions");
 }
 
+// YouTube IFrame API 오류 코드(2·5·100·101·150)를 화면에 보여줄 문구로 바꾼다.
+function describeYoutubeError(code: number) {
+  switch (code) {
+    case 2:
+      return "영상 주소가 올바르지 않습니다.";
+    case 5:
+      return "이 기기의 플레이어가 영상을 재생하지 못했습니다.";
+    case 100:
+      return "영상이 삭제되었거나 비공개로 바뀌었습니다.";
+    case 101:
+    case 150:
+      return "이 영상은 외부 화면에서 바로 재생할 수 없습니다. YouTube에서 열어 주세요.";
+    default:
+      return "YouTube 연결이 잠시 끊겼습니다. 다시 불러와 주세요.";
+  }
+}
+
 function playCurrentVideo(player: YouTubePlayer | null) {
   requestVideoFullscreen("xcan-player-shell");
   if (typeof player?.playVideo === "function") {
@@ -283,6 +303,9 @@ export default function BibleWebStartPage() {
   const [openGroupKey, setOpenGroupKey] = useState<string | null>(null);
   const [showChrome, setShowChrome] = useState(true);
   const [isXcanApp, setIsXcanApp] = useState(false);
+  const [playbackError, setPlaybackError] = useState<{ code: number; videoId: string } | null>(null);
+  const [isRecovering, setIsRecovering] = useState(false);
+  const retryPlaybackRef = useRef<() => void>(() => undefined);
   const chromeTimerRef = useRef<number | null>(null);
 
   useScreenWakeLock(isReady);
@@ -385,6 +408,10 @@ export default function BibleWebStartPage() {
     setIsPlaying(true);
     setIsPlanOpen(false);
     setOpenGroupKey(findGroupKeyForIndex(safeIndex));
+    setPlaybackError(null);
+    setIsRecovering(false);
+    // 앱이 새 영상에 대해 자동 재생을 다시 시도할 수 있도록 시도 횟수를 되돌린다.
+    window.xcanAutoPlayAttempts = 0;
 
     if (playerRef.current) {
       playBibleVideo(playerRef.current, video, seconds);
@@ -407,6 +434,51 @@ export default function BibleWebStartPage() {
       setSavedProgress(progress);
       setOpenGroupKey(findGroupKeyForIndex(progress.index));
     }, 0);
+
+    // 렌더러·임베드 오류로 플레이어가 굳으면 스스로 한 번 더 불러오고,
+    // 그래도 안 되면 화면에 복구 버튼을 띄운다. (기존 자동재생 흐름은 건드리지 않는다)
+    let errorAttempts = 0;
+    const retryTimers: number[] = [];
+
+    const clearRetryTimers = () => {
+      while (retryTimers.length > 0) {
+        const timer = retryTimers.pop();
+        if (timer) window.clearTimeout(timer);
+      }
+    };
+
+    const reloadCurrentVideo = () => {
+      const video = koreanBibleVideos[activeIndexRef.current] ?? koreanBibleVideos[0];
+      const player = playerRef.current;
+
+      if (!player) {
+        window.location.reload();
+        return;
+      }
+
+      const seconds = Math.max(0, Math.floor(Number(player.getCurrentTime?.() ?? 0) || 0));
+      setIsRecovering(true);
+
+      try {
+        playBibleVideo(player, video, seconds);
+        applyYoutubePlaybackRate(player);
+        disableYoutubeCaptions(player);
+        player.playVideo?.();
+        setIsPlaying(true);
+      } catch {
+        setIsRecovering(false);
+        setPlaybackError({ code: 0, videoId: video.videoId ?? "" });
+      }
+    };
+
+    // 사용자가 "다시 불러오기"를 누르면 시도 횟수를 되돌리고 현재 영상을 다시 띄운다.
+    retryPlaybackRef.current = () => {
+      clearRetryTimers();
+      errorAttempts = 0;
+      setPlaybackError(null);
+      window.xcanAutoPlayAttempts = 0;
+      reloadCurrentVideo();
+    };
 
     window.onYouTubeIframeAPIReady = () => {
       const initialVideo = koreanBibleVideos[activeIndexRef.current] ?? koreanBibleVideos[0];
@@ -438,6 +510,10 @@ export default function BibleWebStartPage() {
           onStateChange: (event) => {
             if (event.data !== window.YT?.PlayerState.PLAYING && event.data !== window.YT?.PlayerState.ENDED) chapterProgressRef.current?.resetSample();
             if (event.data === window.YT?.PlayerState.PLAYING) {
+              // 재생이 살아나면 오류 상태와 재시도 횟수를 초기화한다.
+              errorAttempts = 0;
+              setPlaybackError(null);
+              setIsRecovering(false);
               if (planOpenRef.current) return;
               requestVideoFullscreen("xcan-player-shell");
               applyYoutubePlaybackRate(event.target);
@@ -472,6 +548,31 @@ export default function BibleWebStartPage() {
               }
             }
           },
+          onError: (event) => {
+            const code = Number(event.data);
+            const video = koreanBibleVideos[activeIndexRef.current] ?? koreanBibleVideos[0];
+
+            errorAttempts += 1;
+            // 어떤 영상이 왜 멈췄는지 남긴다(앱 로그·원격 디버깅에서 확인).
+            console.warn(
+              `[xcan] YouTube player error code=${code} day=${video.day} videoId=${video.videoId ?? ""} attempt=${errorAttempts}`,
+            );
+
+            setIsPlaying(false);
+            setPlaybackError({ code, videoId: video.videoId ?? "" });
+
+            // 2(잘못된 주소)·100(삭제/비공개)은 다시 불러도 같으므로 재시도하지 않는다.
+            const retryable = code !== 2 && code !== 100;
+            if (!retryable || errorAttempts > 2) {
+              setIsRecovering(false);
+              return;
+            }
+
+            // 지수 백오프(1초 → 3초)로 최대 두 번 다시 불러온다.
+            const delay = errorAttempts === 1 ? 1000 : 3000;
+            setIsRecovering(true);
+            retryTimers.push(window.setTimeout(() => reloadCurrentVideo(), delay));
+          },
         },
       });
     };
@@ -504,6 +605,7 @@ export default function BibleWebStartPage() {
     return () => {
       window.clearInterval(coverageTimer);
       if (saveTimerRef.current) window.clearInterval(saveTimerRef.current);
+      clearRetryTimers();
       playerRef.current?.destroy?.();
       window.onYouTubeIframeAPIReady = undefined;
     };
@@ -522,7 +624,7 @@ export default function BibleWebStartPage() {
           <div className="w-full bg-black">
             <div id="youtube-shell" className="relative aspect-video w-full">
               <div id="youtube-player" className="absolute inset-0 h-full w-full" />
-              {(!isReady || !isPlaying) && (
+              {(!isReady || !isPlaying) && !playbackError && (
                 <button
                   className="absolute inset-0 flex h-full w-full flex-col items-center justify-center gap-3 bg-black/45 px-6 text-center"
                   type="button"
@@ -538,6 +640,46 @@ export default function BibleWebStartPage() {
                     자동재생이 막히면 한 번 눌러 주세요.
                   </span>
                 </button>
+              )}
+              {playbackError && (
+                <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-black/90 px-6 text-center">
+                  <p className="max-w-[88vw] text-base font-black text-white">
+                    영상을 재생하지 못했습니다
+                    {playbackError.code ? ` (오류 ${playbackError.code})` : ""}
+                  </p>
+                  <p className="max-w-[88vw] text-xs font-bold text-white/75">
+                    {describeYoutubeError(playbackError.code)}
+                  </p>
+                  {isRecovering && (
+                    <p className="text-xs font-black text-emerald-300">다시 불러오는 중…</p>
+                  )}
+                  <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      className="rounded-full bg-emerald-500 px-5 py-3 text-sm font-black text-white"
+                      type="button"
+                      onClick={() => retryPlaybackRef.current()}
+                    >
+                      다시 불러오기
+                    </button>
+                    {playbackError.videoId && (
+                      <a
+                        className="rounded-full bg-white/15 px-5 py-3 text-sm font-black text-white"
+                        href={`https://www.youtube.com/watch?v=${playbackError.videoId}`}
+                        rel="noreferrer"
+                        target="_blank"
+                      >
+                        YouTube 앱으로 열기
+                      </a>
+                    )}
+                  </div>
+                  <button
+                    className="mt-1 text-xs font-bold text-white/60 underline"
+                    type="button"
+                    onClick={() => window.location.reload()}
+                  >
+                    화면 새로 고침
+                  </button>
+                </div>
               )}
             </div>
           </div>
