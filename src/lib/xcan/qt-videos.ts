@@ -1,3 +1,4 @@
+import { isRecentReplay } from "./dated-replay";
 import { getYouTubeText, readYouTubeJson } from "./youtube-json";
 
 export type QtChannel = { name: string; url: string; pattern: RegExp; dated: boolean; };
@@ -89,10 +90,10 @@ export function findLatestQtVideo(html: string, channel: QtChannel, now = new Da
 type QtReplay = { id: string; date: string };
 
 const verifiedQtReplays: Record<string, QtReplay[]> = {
-  "1": [{ id: "lBvxI1iW7N8", date: "2026-12-21" }, { id: "RsYafE7AelU", date: "2026-11-23" }, { id: "dN9P84jUjUo", date: "2026-11-22" }],
-  "2": [{ id: "wuptQAiiVfI", date: "2026-12-21" }, { id: "Sfgr45B0wMM", date: "2026-11-23" }, { id: "5woXUBKA3Po", date: "2026-11-22" }],
-  "3": [{ id: "MYeH1FFBaSw", date: "2026-12-21" }, { id: "mMwIvVM1K44", date: "2026-12-19" }, { id: "VEuB3QNUjuM", date: "2026-11-23" }, { id: "VpxYCqI8Ji0", date: "2026-11-21" }],
-  "4": [{ id: "4yR3JOxSjlM", date: "2026-12-21" }, { id: "xgCMSUkrT6Q", date: "2026-11-23" }, { id: "CJLl-kCTXIY", date: "2026-11-22" }],
+  "1": [{ id: "69PFckHcbVk", date: "2026-12-29" }, { id: "6GcKira19FI", date: "2026-12-28" }, { id: "lBvxI1iW7N8", date: "2026-12-21" }, { id: "RsYafE7AelU", date: "2026-11-23" }, { id: "dN9P84jUjUo", date: "2026-11-22" }],
+  "2": [{ id: "RfDRH3gr5Cs", date: "2026-12-29" }, { id: "iXrdpOtflnI", date: "2026-12-28" }, { id: "wuptQAiiVfI", date: "2026-12-21" }, { id: "Sfgr45B0wMM", date: "2026-11-23" }, { id: "5woXUBKA3Po", date: "2026-11-22" }],
+  "3": [{ id: "bv_ifY0mfJc", date: "2026-12-29" }, { id: "Sl2XAPTAPno", date: "2026-12-28" }, { id: "ZmkNtRlq7LQ", date: "2026-12-26" }, { id: "MYeH1FFBaSw", date: "2026-12-21" }, { id: "mMwIvVM1K44", date: "2026-12-19" }, { id: "VEuB3QNUjuM", date: "2026-11-23" }, { id: "VpxYCqI8Ji0", date: "2026-11-21" }],
+  "4": [{ id: "dj6-LtLtvIc", date: "2026-12-29" }, { id: "BDnSKVqdt_Q", date: "2026-12-28" }, { id: "4yR3JOxSjlM", date: "2026-12-21" }, { id: "xgCMSUkrT6Q", date: "2026-11-23" }, { id: "CJLl-kCTXIY", date: "2026-11-22" }],
   "5": [{ id: "RXC6HhUwXwI", date: "2026-12-23" }, { id: "cF-7AJXcZ7s", date: "2026-11-23" }, { id: "UXTLRJDwPjs", date: "2026-11-20" }],
 };
 
@@ -121,8 +122,9 @@ export function verifiedQtReplay(content: string, now = new Date()): QtReplay | 
   if (!Object.prototype.hasOwnProperty.call(verifiedQtReplays, content)) return null;
   const today = qtKoreaDate(now);
   const manual = manualQtToday[content];
-  if (manual?.date === today) return manual;
-  return verifiedQtReplays[content].find(({ date }) => date <= today) ?? null;
+  const archived = verifiedQtReplays[content].find(({ date }) => date <= today) ?? null;
+  if (manual && isRecentReplay(manual.date, today) && (!archived || manual.date >= archived.date)) return manual;
+  return archived;
 }
 
 function parseVerifiedQtWatch(html: string, content: string, id: string): { title: string; published: string | null } | null {
