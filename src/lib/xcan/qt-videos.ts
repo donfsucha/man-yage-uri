@@ -103,6 +103,7 @@ const manualQtToday: Record<string, QtReplay> = {
   "2": { id: "manozsXN6-8", date: "2026-12-30" },
   "3": { id: "GNgQx1xVtX8", date: "2026-12-30" },
   "4": { id: "NVgmR4Tb-yM", date: "2026-12-30" },
+  "5": { id: "sYaV-2JV1ec", date: "2026-12-30" },
 };
 
 const qtChannelIds: Record<string, string> = {
