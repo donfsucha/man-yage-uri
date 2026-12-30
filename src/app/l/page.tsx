@@ -4,8 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import { requestVideoFullscreen } from "@/lib/xcan/fullscreen";
 import { useScreenWakeLock } from "@/lib/xcan/use-screen-wake-lock";
 
-// CGN Living Life for 2026-12-30 (KST).
-const youtubeVideoId = "DZtDZ1uuSps";
+// CGN Living Life for 2026-12-31 (KST).
+const youtubeVideoId = "UCmmms9ngfo";
 const iframeApiUrl = "https://www.youtube.com/iframe_api";
 const iframeReadyTimeoutMs = 12_000;
 const iframeRetryDelayMs = 1_000;
