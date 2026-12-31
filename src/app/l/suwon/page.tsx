@@ -59,15 +59,15 @@ export default async function SuwonWorshipPage() {
   const current = source?.date === today && (!source.live ||
     (checked && !needsReplayLabel(checked.checkedAt, now.getTime()))) ? source : null;
   // Preserve the already verified manual slot for this day only; prefer genuine live.
-  const verifiedTodayReplay: typeof current = today === "2026-12-07"
-    ? { videoId: "3h-iy5pQ1d4", date: "2026-12-07", live: false }
+  const verifiedTodayReplay: typeof current = today === "2027-01-01"
+    ? { videoId: "I0FaV6OolBw", date: "2027-01-01", live: false, provisional: true }
     : null;
   const worship = current ?? verifiedTodayReplay;
   if (worship) return (
     <>
       <SuwonRefresh enabled={transition && (worship.live || worship.provisional || !current)} />
       <script dangerouslySetInnerHTML={{ __html: "if (window.AndroidBot) window.xcanFullscreenClickBound = true;" }} />
-      <SuwonPlayer key={worship.videoId} videoId={worship.videoId} title={suwonWorshipTitle(worship, now, !worship.live)} suwonAutoStatus={{ provisional: Boolean(worship.provisional), live: worship.live }} />
+      <SuwonPlayer key={worship.videoId} videoId={worship.videoId} title={suwonWorshipTitle(worship, now, !worship.live && !(worship === verifiedTodayReplay && worship.provisional))} suwonAutoStatus={{ provisional: Boolean(worship.provisional), live: worship.live }} />
     </>
   );
 
