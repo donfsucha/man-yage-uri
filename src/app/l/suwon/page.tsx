@@ -59,8 +59,8 @@ export default async function SuwonWorshipPage() {
   const current = source?.date === today && (!source.live ||
     (checked && !needsReplayLabel(checked.checkedAt, now.getTime()))) ? source : null;
   // Preserve the already verified manual slot for this day only; prefer genuine live.
-  const verifiedTodayReplay: typeof current = today === "2027-01-01"
-    ? { videoId: "I0FaV6OolBw", date: "2027-01-01", live: false, provisional: true }
+  const verifiedTodayReplay: typeof current = today === "2027-01-02"
+    ? { videoId: "xW8llwNdKQE", date: "2027-01-02", live: false, provisional: true }
     : null;
   const worship = current ?? verifiedTodayReplay;
   if (worship) return (
